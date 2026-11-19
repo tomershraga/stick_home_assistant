@@ -1,0 +1,10 @@
+esphome/secrets.yaml
+secrets.yaml
+.esphome/
+esphome/.esphome/
+**/.pioenvs/
+**/.piolibdeps/
+*.bin
+__pycache__/
+.venv/
+venv/

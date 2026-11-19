@@ -1,0 +1,401 @@
+# =====================================================================
+#  M5StickS3 – Home Assistant voice satellite (Hebrew-ready)
+#
+#  The stick runs on-device wake word detection (microWakeWord), then
+#  streams audio to Home Assistant's Assist pipeline. Everything
+#  "intelligent" (Hebrew speech-to-text, the Claude conversation agent,
+#  Hebrew text-to-speech) is configured in Home Assistant, so adding new
+#  devices or commands never requires reflashing the stick.
+#
+#  Hardware facts (from M5Stack docs + M5Unified/M5GFX sources):
+#    ES8311 codec  I2C 0x18 on SDA=G47 / SCL=G48
+#                  MCLK=G18 BCLK=G17 LRCK=G15
+#                  ESP data IN (mic)  = G16, ESP data OUT (speaker) = G14
+#    M5PM1 PMIC    I2C 0x6E, same bus
+#                  PM1 GPIO2 -> L3B power rail (LCD)    must be ON at boot
+#                  PM1 GPIO3 -> AW8737 speaker amp enable
+#    LCD ST7789    135x240, offset 52/40, SCLK=G40 MOSI=G39 CS=G41
+#                  DC=G45 RST=G21, backlight PWM G38
+#    Buttons       KEY1 = G11 (front), KEY2 = G12 (side), active low
+# =====================================================================
+
+substitutions:
+  name: m5stick-s3-voice
+  friendly_name: Stick Voice
+  # Wake words available on-device: okay_nabu, hey_jarvis, hey_mycroft, alexa
+  wake_word_1: okay_nabu
+  wake_word_2: hey_jarvis
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2025.11.0
+  name_add_mac_suffix: false
+  on_boot:
+    # Runs right after the I2C bus is up, before the LCD and codec are set up.
+    - priority: 900
+      then:
+        - lambda: |-
+            // Read-modify-write helper for M5PM1 registers.
+            auto rmw = [](uint8_t reg, uint8_t mask, bool set) {
+              uint8_t v = 0;
+              if (!id(pm1).read_byte(reg, &v)) {
+                ESP_LOGW("pm1", "read 0x%02X failed", reg);
+                return;
+              }
+              v = set ? (v | mask) : (v & ~mask);
+              id(pm1).write_byte(reg, v);
+            };
+            // Same sequence M5GFX uses to power the StickS3 (L3B rail on PM1 GPIO2).
+            id(pm1).write_byte(0x09, 0x00);
+            rmw(0x16, 0x04, false);  // GPIO2 function = GPIO
+            rmw(0x10, 0x04, true);   // GPIO2 mode     = output
+            rmw(0x13, 0x04, false);  // GPIO2 drive    = push-pull
+            rmw(0x11, 0x04, true);   // GPIO2 output   = HIGH (rail on)
+            // Speaker amp enable (PM1 GPIO3) – configured as output, left OFF.
+            rmw(0x16, 0x08, false);
+            rmw(0x10, 0x08, true);
+            rmw(0x13, 0x08, false);
+            rmw(0x11, 0x08, false);
+    - priority: -100
+      then:
+        - script.execute: draw_display
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 8MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  level: DEBUG
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  on_client_connected:
+    - lambda: id(ha_connected) = true;
+    - script.execute: draw_display
+    - if:
+        condition:
+          switch.is_off: mute
+        then:
+          - micro_wake_word.start:
+  on_client_disconnected:
+    - lambda: id(ha_connected) = false;
+    - voice_assistant.stop:
+    - micro_wake_word.stop:
+    - script.execute: draw_display
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Stick-Voice Fallback"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# ---------------------------------------------------------------------
+#  Internal I2C bus: ES8311 codec + M5PM1 PMIC (+ BMI270 IMU, unused)
+# ---------------------------------------------------------------------
+i2c:
+  - id: bus_internal
+    sda: GPIO47
+    scl: GPIO48
+    frequency: 100kHz
+    scan: true
+
+i2c_device:
+  - id: pm1
+    i2c_id: bus_internal
+    address: 0x6E
+
+# ---------------------------------------------------------------------
+#  Audio
+# ---------------------------------------------------------------------
+i2s_audio:
+  - id: i2s_bus
+    i2s_lrclk_pin: GPIO15
+    i2s_bclk_pin: GPIO17
+    i2s_mclk_pin: GPIO18
+
+audio_dac:
+  - platform: es8311
+    id: codec
+    i2c_id: bus_internal
+    address: 0x18
+    use_mclk: true
+    use_microphone: true
+    mic_gain: 30DB
+    bits_per_sample: 16bit
+    sample_rate: 16000
+
+microphone:
+  - platform: i2s_audio
+    id: i2s_mic
+    i2s_audio_id: i2s_bus
+    i2s_din_pin: GPIO16
+    adc_type: external
+    pdm: false
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    channel: left
+
+speaker:
+  - platform: i2s_audio
+    id: i2s_spk
+    i2s_audio_id: i2s_bus
+    i2s_dout_pin: GPIO14
+    dac_type: external
+    audio_dac: codec
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    channel: mono
+    buffer_duration: 100ms
+
+micro_wake_word:
+  id: mww
+  microphone:
+    microphone: i2s_mic
+    gain_factor: 4
+  models:
+    - model: ${wake_word_1}
+    - model: ${wake_word_2}
+  on_wake_word_detected:
+    - voice_assistant.start:
+        wake_word: !lambda return wake_word;
+
+voice_assistant:
+  id: va
+  microphone:
+    microphone: i2s_mic
+    gain_factor: 4
+  speaker: i2s_spk
+  micro_wake_word: mww
+  noise_suppression_level: 2
+  auto_gain: 31dBFS
+  volume_multiplier: 2.0
+  on_wake_word_detected:
+    - lambda: id(va_phase) = 1;
+    - script.execute: draw_display
+  on_listening:
+    - lambda: id(va_phase) = 1;
+    - script.execute: draw_display
+  on_stt_vad_end:
+    - lambda: id(va_phase) = 2;
+    - script.execute: draw_display
+  on_tts_start:
+    - lambda: id(va_phase) = 3;
+    - script.execute: draw_display
+  on_tts_stream_start:
+    - switch.turn_on: speaker_amp
+  on_tts_stream_end:
+    - delay: 300ms
+    - switch.turn_off: speaker_amp
+  on_end:
+    - wait_until:
+        not:
+          voice_assistant.is_running:
+    - switch.turn_off: speaker_amp
+    - lambda: |-
+        if (id(va_phase) != 4) id(va_phase) = 0;
+    - script.execute: draw_display
+    - if:
+        condition:
+          and:
+            - switch.is_off: mute
+            - lambda: return id(ha_connected);
+        then:
+          - micro_wake_word.start:
+  on_error:
+    - lambda: id(va_phase) = 4;
+    - script.execute: draw_display
+    - delay: 3s
+    - lambda: id(va_phase) = 0;
+    - script.execute: draw_display
+
+# ---------------------------------------------------------------------
+#  Switches / controls exposed to Home Assistant
+# ---------------------------------------------------------------------
+switch:
+  - platform: template
+    id: speaker_amp
+    name: Speaker amplifier
+    internal: true
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - lambda: |-
+          uint8_t v = 0;
+          if (id(pm1).read_byte(0x11, &v)) id(pm1).write_byte(0x11, v | 0x08);
+    turn_off_action:
+      - lambda: |-
+          uint8_t v = 0;
+          if (id(pm1).read_byte(0x11, &v)) id(pm1).write_byte(0x11, v & ~0x08);
+
+  - platform: template
+    id: mute
+    name: Mute wake word
+    icon: mdi:microphone-off
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - micro_wake_word.stop:
+      - voice_assistant.stop:
+      - script.execute: draw_display
+    on_turn_off:
+      - if:
+          condition:
+            lambda: return id(ha_connected);
+          then:
+            - micro_wake_word.start:
+      - script.execute: draw_display
+
+binary_sensor:
+  # Front button: push-to-talk (press to start, press again to stop)
+  - platform: gpio
+    id: key1
+    name: Button A
+    pin:
+      number: GPIO11
+      inverted: true
+      mode: INPUT_PULLUP
+    filters:
+      - delayed_on: 20ms
+    on_click:
+      - if:
+          condition:
+            voice_assistant.is_running:
+          then:
+            - voice_assistant.stop:
+          else:
+            - micro_wake_word.stop:
+            - voice_assistant.start:
+
+  # Side button: toggle wake-word mute
+  - platform: gpio
+    id: key2
+    name: Button B
+    pin:
+      number: GPIO12
+      inverted: true
+      mode: INPUT_PULLUP
+    filters:
+      - delayed_on: 20ms
+    on_click:
+      - switch.toggle: mute
+
+# ---------------------------------------------------------------------
+#  Display (status screen)
+# ---------------------------------------------------------------------
+globals:
+  - id: va_phase        # 0 idle, 1 listening, 2 thinking, 3 replying, 4 error
+    type: int
+    initial_value: "0"
+  - id: ha_connected
+    type: bool
+    initial_value: "false"
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO38
+    frequency: 1000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Screen backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 0s
+
+spi:
+  - id: spi_lcd
+    clk_pin: GPIO40
+    mosi_pin: GPIO39
+    interface: hardware
+
+font:
+  - file: "gfonts://Roboto@700"
+    id: font_big
+    size: 30
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 16
+
+color:
+  - id: c_idle
+    hex: "1E293B"
+  - id: c_listen
+    hex: "2563EB"
+  - id: c_think
+    hex: "D97706"
+  - id: c_reply
+    hex: "16A34A"
+  - id: c_error
+    hex: "DC2626"
+  - id: c_muted
+    hex: "4B5563"
+  - id: c_white
+    hex: "FFFFFF"
+
+display:
+  - platform: mipi_spi
+    id: lcd
+    model: ST7789V
+    spi_id: spi_lcd
+    cs_pin: GPIO41
+    dc_pin: GPIO45
+    reset_pin: GPIO21
+    data_rate: 40MHz
+    invert_colors: true
+    dimensions:
+      width: 135
+      height: 240
+      offset_width: 52
+      offset_height: 40
+    rotation: 90
+    update_interval: never
+    auto_clear_enabled: false
+    lambda: |-
+      Color bg;
+      const char *title;
+      const char *hint;
+      if (!id(ha_connected)) {
+        bg = id(c_error); title = "Offline"; hint = "Waiting for Home Assistant";
+      } else if (id(mute).state) {
+        bg = id(c_muted); title = "Muted"; hint = "Side button to unmute";
+      } else {
+        switch (id(va_phase)) {
+          case 1:  bg = id(c_listen); title = "Listening"; hint = "Speak now..."; break;
+          case 2:  bg = id(c_think);  title = "Thinking";  hint = "Asking Home Assistant"; break;
+          case 3:  bg = id(c_reply);  title = "Replying";  hint = ""; break;
+          case 4:  bg = id(c_error);  title = "Error";     hint = "Check the HA logs"; break;
+          default: bg = id(c_idle);   title = "Ready";     hint = "Say \"Okay Nabu\""; break;
+        }
+      }
+      it.fill(bg);
+      it.print(it.get_width() / 2, it.get_height() / 2 - 12, id(font_big), id(c_white),
+               TextAlign::CENTER, title);
+      it.print(it.get_width() / 2, it.get_height() / 2 + 26, id(font_small), id(c_white),
+               TextAlign::CENTER, hint);
+
+script:
+  - id: draw_display
+    mode: restart
+    then:
+      - component.update: lcd
