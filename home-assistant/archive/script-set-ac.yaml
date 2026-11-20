@@ -1,0 +1,60 @@
+# OPTIONAL – NOT USED in the current setup. The Switcher Breeze IR profile only
+# handles on/off reliably, so the agent is told to only turn the AC on/off.
+# Use this script only with an AC integration that really applies mode/temperature.
+#
+# Home Assistant script: turn on the AC and set mode + temperature in the right order.
+#
+# Why: some AC integrations ignore a temperature sent while the unit is still
+# off / switching on, and small LLMs sometimes only call "turn on" and then
+# claim they set the temperature. Exposing this script to Assist gives the
+# conversation agent ONE clear tool that does all of it.
+#
+# Install:
+#   Settings → Automations & scenes → Scripts → + Create script → ⋮ → Edit in YAML
+#   → paste everything below the line → replace climate.ac with your AC's entity id → Save.
+#   Then: Settings → Voice assistants → Expose → + Expose entities → add this script.
+# ---------------------------------------------------------------------------
+alias: הפעל מזגן
+description: >-
+  Turns on the air conditioner (מזגן) and sets its mode and target temperature.
+  Use this whenever the user asks to turn on the AC or set its temperature.
+mode: restart
+fields:
+  temperature:
+    name: Temperature
+    description: Target temperature in °C (e.g. 23). Optional – keep the current one if not given.
+    required: false
+    selector:
+      number:
+        min: 16
+        max: 30
+        step: 1
+        unit_of_measurement: "°C"
+  hvac_mode:
+    name: Mode
+    description: cool, heat, dry, fan_only or auto. Optional – defaults to cool.
+    required: false
+    default: cool
+    selector:
+      select:
+        options: [cool, heat, dry, fan_only, auto]
+sequence:
+  # Always switch to a mode that supports a target temperature FIRST
+  # (fan_only/dry/off reject it with "Current mode does not support setting
+  # 'Target temperature'"), then set mode + temperature in one call.
+  - action: climate.set_hvac_mode
+    target:
+      entity_id: climate.ac          # ← replace with your AC entity id
+    data:
+      hvac_mode: "{{ hvac_mode | default('cool') }}"
+  - delay: "00:00:02"
+  - if:
+      - condition: template
+        value_template: "{{ temperature is defined and temperature | string | length > 0 }}"
+    then:
+      - action: climate.set_temperature
+        target:
+          entity_id: climate.ac      # ← replace with your AC entity id
+        data:
+          hvac_mode: "{{ hvac_mode | default('cool') }}"
+          temperature: "{{ temperature | float }}"

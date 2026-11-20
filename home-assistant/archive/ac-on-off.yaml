@@ -1,0 +1,172 @@
+# =====================================================================
+#  AC on / off by voice – fixed, predictable commands (no AI involved)
+#
+#  Why: the Switcher Breeze is an IR remote. Every IR command carries the FULL
+#  state (power + mode + temperature + fan). The Breeze remembers the last
+#  temperature and fan, but while the AC is off HA reports the mode only as
+#  "off", so HA's generic "turn on" picks the first mode in the list
+#  (heat_cool = Auto) – that's what changed your settings.
+#  Fix: remember the last real mode in a helper, and "on" restores exactly that
+#  mode; temperature and fan stay as they were.
+#
+#  Setup (replace climate.ac with your AC entity id everywhere below):
+#   0. Settings → Devices & services → Helpers → + Create helper → Text
+#      → Name: ac_last_mode → Create. Then set its value once to your usual
+#      mode (e.g. cool) from the helper's dialog.
+#   1. Settings → Automations & scenes → Scripts → + Create script
+#      → ⋮ (top-right of the page) → Edit in YAML → paste SCRIPT 1 → Save (id: ac_on)
+#   2. Same for SCRIPT 2 (id: ac_off)
+#   3. Settings → Automations & scenes → Automations → + Create automation
+#      → Create new automation → ⋮ (top-right) → Edit in YAML → paste AUTOMATION 3 → Save
+#   4. Settings → Voice assistants → Expose:
+#        - UN-expose the AC climate entity (so the AI can't change its mode/temp)
+#        - expose the two scripts "הדלק מזגן" and "כבה מזגן" (AI fallback for
+#          phrasings the sentences below don't cover)
+#   5. In the עוזר עברית pipeline keep "Prefer handling commands locally" ON –
+#      that's what lets the sentences below answer instantly, before the AI.
+#   6. Create AUTOMATION 4 (same way as 3) – it keeps ac_last_mode up to date.
+#   7. Create SCRIPT 5 (id: ac_set_temperature) and AUTOMATION 6 – change the
+#      temperature while the AC is on. Expose SCRIPT 5 to Assist too.
+# =====================================================================
+
+
+# ---------------- SCRIPT 1: script.ac_on ----------------
+alias: הדלק מזגן
+description: Turns the air conditioner (מזגן) on with its last-used settings. Use for any request to turn on the AC.
+mode: single
+variables:
+  ac: climate.ac                   # ← your AC entity id
+  last: "{{ states('input_text.ac_last_mode') }}"
+  modes: "{{ state_attr(ac, 'hvac_modes') or [] }}"
+sequence:
+  # Restore the last real mode; the Breeze keeps the last temperature & fan.
+  - action: climate.set_hvac_mode
+    target:
+      entity_id: "{{ ac }}"
+    data:
+      hvac_mode: "{{ last if (last in modes and last != 'off') else 'cool' }}"
+
+
+# ---------------- SCRIPT 2: script.ac_off ----------------
+alias: כבה מזגן
+description: Turns the air conditioner (מזגן) off. Use for any request to turn off the AC.
+mode: single
+sequence:
+  - action: climate.turn_off
+    target:
+      entity_id: climate.ac        # ← your AC entity id
+
+
+# ---------------- AUTOMATION 3: Hebrew sentences → scripts ----------------
+alias: מזגן בקול – הדלקה וכיבוי
+description: Fixed Hebrew voice commands for the AC (handled locally, no AI).
+mode: queued
+triggers:
+  - trigger: conversation
+    id: "on"
+    command:
+      - "(תדליק|הדלק|תפעיל|הפעל|תפתח|פתח|תדליקי|תפעילי) [את] (המזגן|מזגן)"
+      - "(המזגן|מזגן) (תדליק|הדלק|הפעל|פתח)"
+  - trigger: conversation
+    id: "off"
+    command:
+      - "(תכבה|כבה|תסגור|סגור|תכבי|תסגרי) [את] (המזגן|מזגן)"
+      - "(המזגן|מזגן) (תכבה|כבה|סגור)"
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: "on"
+        sequence:
+          - action: script.ac_on
+          - set_conversation_response: "המזגן הודלק"
+      - conditions:
+          - condition: trigger
+            id: "off"
+        sequence:
+          - action: script.ac_off
+          - set_conversation_response: "המזגן כובה"
+
+
+# ---------------- AUTOMATION 4: remember the last mode ----------------
+alias: מזגן – זכור מצב אחרון
+description: Stores the AC's last non-off mode so "turn on" can restore it.
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: climate.ac          # ← your AC entity id
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['off', 'unavailable', 'unknown'] }}"
+actions:
+  - action: input_text.set_value
+    target:
+      entity_id: input_text.ac_last_mode
+    data:
+      value: "{{ trigger.to_state.state }}"
+
+
+# ---------------- SCRIPT 5: script.ac_set_temperature ----------------
+alias: קבע טמפרטורה למזגן
+description: >-
+  Changes ONLY the target temperature of the air conditioner (מזגן) while it is
+  already on. Does nothing if the AC is off or in a mode without a temperature.
+mode: single
+fields:
+  temperature:
+    name: Temperature
+    description: Target temperature in °C (16–32)
+    required: true
+    selector:
+      number:
+        min: 16
+        max: 32
+        step: 1
+variables:
+  ac: climate.ac                   # ← your AC entity id
+sequence:
+  - condition: template
+    value_template: "{{ states(ac) in ['cool', 'heat'] }}"
+  - action: climate.set_temperature
+    target:
+      entity_id: "{{ ac }}"
+    data:
+      temperature: "{{ temperature | int }}"
+
+
+# ---------------- AUTOMATION 6: Hebrew sentences → set temperature ----------------
+alias: מזגן בקול – טמפרטורה
+description: Fixed Hebrew voice command to change the AC temperature (handled locally, no AI).
+mode: queued
+triggers:
+  - trigger: conversation
+    command:
+      # "תקבע את המזגן על 23", "שנה את הטמפרטורה ל-22", "תעביר את המזגן ל24 מעלות"
+      - "(תקבע|קבע|תשנה|שנה|תעביר|העבר|תכוון|כוון|תשים|שים|תוריד|הורד|תעלה|העלה) [את] (המזגן|מזגן|הטמפרטורה|טמפרטורה) [במזגן] {temperature}"
+      # "מזגן על 23", "המזגן ל-22"
+      - "(המזגן|מזגן) (על|ל|ל-) {temperature}"
+variables:
+  ac: climate.ac                   # ← your AC entity id
+  temp: "{{ trigger.slots.temperature | regex_replace('[^0-9]', '') | int(0) }}"
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ temp < 16 or temp > 32 }}"
+        sequence:
+          - set_conversation_response: "אפשר לבחור טמפרטורה בין 16 ל-32 מעלות"
+      - conditions:
+          - condition: template
+            value_template: "{{ states(ac) == 'off' }}"
+        sequence:
+          - set_conversation_response: "המזגן כבוי. תדליק אותו קודם"
+      - conditions:
+          - condition: template
+            value_template: "{{ states(ac) not in ['cool', 'heat'] }}"
+        sequence:
+          - set_conversation_response: "במצב הנוכחי של המזגן אי אפשר לשנות טמפרטורה"
+    default:
+      - action: script.ac_set_temperature
+        data:
+          temperature: "{{ temp }}"
+      - set_conversation_response: "המזגן על {{ temp }} מעלות"

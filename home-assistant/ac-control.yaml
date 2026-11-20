@@ -1,0 +1,124 @@
+# =====================================================================
+#  ONE general AC tool for the AI ("שליטה במזגן")
+#
+#  The AI handles everything you say ("תדליק את המזגן", "תעביר לחימום על 26",
+#  "תוריד ל-22", "מאוורר על גבוה", "תכבה") by calling this single tool with
+#  whatever parameters fit. No per-sentence commands.
+#
+#  Why a tool is needed at all for the AC (other devices need nothing):
+#   • Home Assistant gives the AI no "change mode" command for ACs.
+#   • The Switcher Breeze is an IR remote: HA's generic "turn on" picks Auto
+#     (heat_cool). This tool turns it on in the LAST USED mode instead, and
+#     the Breeze keeps its last temperature and fan.
+#   • Temperature can only be set in cool/heat; the tool handles the order.
+#
+#  Setup (replace climate.ac with your AC entity id in BOTH blocks):
+#   1. Helper: Settings → Devices & services → Helpers → + Create helper → Text
+#      → name: ac_last_mode → set its value once to: cool
+#   2. SCRIPT below: Scripts → + Create script → ⋮ (top-right) → Edit in YAML
+#      → paste → Save. Its English alias "AC control" makes the id ac_control.
+#      (Delete the old Hebrew-named "שליטה במזגן" script – its id is unknown_N.)
+#   3. AUTOMATION below: Automations → + Create → ⋮ (top-right) → Edit in YAML → paste → Save
+#   4. Voice assistants → Expose: expose the script "AC control" (keep the AC
+#      entity exposed too, so the AI can read its state). Remove the old
+#      AC scripts/automations if you created them.
+#   5. Pipeline עוזר עברית → turn OFF "Prefer handling commands locally", so
+#      every command goes to the AI (HA's built-in Hebrew sentences would use
+#      the generic "turn on" and switch the Breeze to Auto).
+# =====================================================================
+
+
+# ---------------- SCRIPT: script.ac_control ----------------
+# Saved with the English alias "AC control" so HA gives it the id ac_control.
+alias: AC control
+description: >-
+  Controls the air conditioner (מזגן). Use this for EVERY AC request.
+  Always pass ONE text field "command" made of space-separated words:
+  "on" (turn on with last settings), "off",
+  a mode word "cool" / "heat" / "dry" / "fan_only" / "auto",
+  a temperature number 16-32, and/or a fan word "fan_low" / "fan_medium" / "fan_high" / "fan_auto".
+  Examples: "on", "off", "22", "heat 26", "cool 23 fan_high", "fan_low".
+mode: queued
+fields:
+  command:
+    name: Command
+    description: 'Space-separated words, e.g. "on", "off", "22", "heat 26", "fan_high"'
+    required: true
+    selector:
+      text: {}
+variables:
+  ac: climate.ac                    # ← your AC entity id
+  words: "{{ (command | string | lower | replace(',', ' ')).split() }}"
+  req_mode: >-
+    {%- set ns = namespace(m='') -%}
+    {%- for w in words -%}
+      {%- if w in ['off', 'cool', 'heat', 'dry', 'fan_only'] -%}{%- set ns.m = w -%}
+      {%- elif w in ['auto', 'heat_cool'] -%}{%- set ns.m = 'heat_cool' -%}{%- endif -%}
+    {%- endfor -%}{{ ns.m }}
+  req_temp: >-
+    {%- set ns = namespace(t=0) -%}
+    {%- for w in words -%}{%- if w | regex_match('^[0-9]{2}(\.[0-9])?$') -%}{%- set ns.t = w | float -%}{%- endif -%}{%- endfor -%}{{ ns.t | int }}
+  req_fan: >-
+    {%- set ns = namespace(f='') -%}
+    {%- for w in words -%}{%- if w in ['fan_low', 'fan_medium', 'fan_high', 'fan_auto'] -%}{%- set ns.f = w[4:] -%}{%- endif -%}{%- endfor -%}{{ ns.f }}
+  current: "{{ states(ac) }}"
+  last: "{{ states('input_text.ac_last_mode') }}"
+  modes: "{{ state_attr(ac, 'hvac_modes') or [] }}"
+  # explicit mode > current mode (if on) > last used mode > cool
+  base_mode: "{{ req_mode if req_mode else (current if current not in ['off', 'unavailable', 'unknown'] else (last if (last in modes and last != 'off') else 'cool')) }}"
+  want_temp: "{{ req_temp | int > 0 }}"
+  # A temperature asked in a mode without one (auto/dry/fan) means cool, unless that mode was asked explicitly
+  wanted_mode: "{{ 'cool' if (want_temp and base_mode not in ['off', 'cool', 'heat'] and not req_mode) else base_mode }}"
+sequence:
+  - if:
+      - condition: template
+        value_template: "{{ wanted_mode == 'off' }}"
+    then:
+      - action: climate.turn_off
+        target: {entity_id: "{{ ac }}"}
+      - stop: "AC turned off"
+  - if:
+      - condition: template
+        value_template: "{{ current != wanted_mode }}"
+    then:
+      - action: climate.set_hvac_mode
+        target: {entity_id: "{{ ac }}"}
+        data: {hvac_mode: "{{ wanted_mode }}"}
+      - delay: "00:00:02"
+  - if:
+      - condition: template
+        value_template: "{{ want_temp }}"
+    then:
+      - if:
+          - condition: template
+            value_template: "{{ wanted_mode in ['cool', 'heat'] and 16 <= req_temp | int <= 32 }}"
+        then:
+          - action: climate.set_temperature
+            target: {entity_id: "{{ ac }}"}
+            data: {temperature: "{{ req_temp | int }}"}
+        else:
+          - stop: "Temperature must be 16-32 and only works in cool or heat mode"
+            error: true
+  - if:
+      - condition: template
+        value_template: "{{ req_fan != '' }}"
+    then:
+      - action: climate.set_fan_mode
+        target: {entity_id: "{{ ac }}"}
+        data: {fan_mode: "{{ req_fan }}"}
+
+
+# ---------------- AUTOMATION: remember the last mode ----------------
+alias: מזגן – זכור מצב אחרון
+description: Stores the AC's last real mode (not Auto) so "turn on" can restore it.
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: climate.ac           # ← your AC entity id
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state in ['cool', 'heat', 'dry', 'fan_only'] }}"
+actions:
+  - action: input_text.set_value
+    target: {entity_id: input_text.ac_last_mode}
+    data: {value: "{{ trigger.to_state.state }}"}

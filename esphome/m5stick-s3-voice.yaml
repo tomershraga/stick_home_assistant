@@ -25,6 +25,11 @@ substitutions:
   # Wake words available on-device: okay_nabu, hey_jarvis, hey_mycroft, alexa
   wake_word_1: okay_nabu
   wake_word_2: hey_jarvis
+  # Used to speak a short Hebrew message instead of long technical errors.
+  # Check both entity ids in HA (Settings → Entities) and adjust if needed.
+  tts_entity: tts.google_translate_iw_com
+  speaker_entity: media_player.stick_voice_stick_speaker
+  error_message: "משהו השתבש ולא הצלחתי לבצע את הפקודה. אפשר לראות את השגיאה בלוגים."
 
 esphome:
   name: ${name}
@@ -52,13 +57,27 @@ esphome:
             rmw(0x10, 0x04, true);   // GPIO2 mode     = output
             rmw(0x13, 0x04, false);  // GPIO2 drive    = push-pull
             rmw(0x11, 0x04, true);   // GPIO2 output   = HIGH (rail on)
+            // The ES8311 codec sits on this rail: give it time to power up
+            // before the es8311 component configures it, otherwise the codec
+            // NAKs and ESPHome marks it failed (mic = noise, speaker = garbage).
+            delay(150);
+            uint8_t chip_id = 0;
+            if (id(codec_probe).read_byte(0xFD, &chip_id)) {
+              ESP_LOGI("codec", "ES8311 found at 0x18, chip ID 0x%02X (expect 0x83)", chip_id);
+            } else {
+              ESP_LOGE("codec", "ES8311 NOT responding at 0x18 after power-up");
+            }
             // Speaker amp enable (PM1 GPIO3) – configured as output, left OFF.
             rmw(0x16, 0x08, false);
             rmw(0x10, 0x08, true);
             rmw(0x13, 0x08, false);
             rmw(0x11, 0x08, false);
+            // Charge status (CHG_STAT) on PM1 GPIO0: function GPIO, input. Low = charging.
+            rmw(0x16, 0x03, false);
+            rmw(0x10, 0x01, false);
     - priority: -100
       then:
+        - script.execute: apply_mic_gain
         - script.execute: draw_display
 
 esp32:
@@ -122,6 +141,10 @@ i2c_device:
   - id: pm1
     i2c_id: bus_internal
     address: 0x6E
+  # Only used to check at boot that the codec answers (see on_boot)
+  - id: codec_probe
+    i2c_id: bus_internal
+    address: 0x18
 
 # ---------------------------------------------------------------------
 #  Audio
@@ -137,9 +160,12 @@ audio_dac:
     id: codec
     i2c_id: bus_internal
     address: 0x18
+    # Note: M5Stack's own driver clocks the ES8311 from BCLK (use_mclk: false),
+    # but that needs 32-bit I2S frames in ESPHome and crashed on the device.
+    # MCLK clocking at 16-bit is the configuration that runs stably.
     use_mclk: true
     use_microphone: true
-    mic_gain: 30DB
+    mic_gain: 0DB   # tuned at runtime by the 'Mic digital gain' number below
     bits_per_sample: 16bit
     sample_rate: 16000
 
@@ -152,7 +178,8 @@ microphone:
     pdm: false
     sample_rate: 16000
     bits_per_sample: 16bit
-    channel: left
+    # StickS3 mic data arrives on the RIGHT slot (M5Unified: input_only_right)
+    channel: right
 
 speaker:
   - platform: i2s_audio
@@ -164,13 +191,80 @@ speaker:
     sample_rate: 16000
     bits_per_sample: 16bit
     channel: mono
-    buffer_duration: 100ms
+    buffer_duration: 500ms
+
+  # Converts whatever sample rate Home Assistant sends (e.g. 22/24/44.1 kHz TTS)
+  # to the 16 kHz the shared I2S bus runs at.
+  - platform: resampler
+    id: announcement_resampler
+    output_speaker: i2s_spk
+
+# Replies are played by an on-device media player: the stick downloads the TTS
+# file, decodes it locally with a large buffer, then resamples. Much cleaner
+# than streaming raw audio straight into the speaker.
+media_player:
+  - platform: speaker
+    id: stick_player
+    name: Stick speaker
+    # The volume slider is mapped onto the ES8311 DAC register (0.75 = 0 dB,
+    # 0.5 dB per step). This window gives about -32 dB to +16 dB, with the
+    # default (80%) at about +6 dB. Lower the slider in HA if it distorts.
+    volume_min: 0.5
+    volume_max: 0.88
+    volume_initial: 0.8
+    buffer_size: 1000000
+    announcement_pipeline:
+      speaker: announcement_resampler
+      format: FLAC
+      num_channels: 1
+      sample_rate: 16000
+    # The mic and the speaker share ONE I2S bus on the StickS3, so the
+    # wake-word listener (which keeps the mic open) must release the bus
+    # before anything can play, and is re-armed when playback ends.
+    on_announcement:
+      - micro_wake_word.stop:
+      - if:
+          condition:
+            lambda: return id(reply_is_error);
+          then:
+            # Stop the technical error text and ask HA to speak a short message instead.
+            # Needs "Allow the device to perform Home Assistant actions" enabled
+            # for this device (Settings → Devices & services → ESPHome → Configure).
+            - lambda: id(reply_is_error) = false;
+            - media_player.stop:
+                id: stick_player
+                announcement: true
+            - delay: 300ms
+            - homeassistant.action:
+                action: tts.speak
+                data:
+                  entity_id: ${tts_entity}
+                  media_player_entity_id: ${speaker_entity}
+                  message: ${error_message}
+      - switch.turn_on: speaker_amp
+    on_play:
+      - micro_wake_word.stop:
+      - switch.turn_on: speaker_amp
+    on_idle:
+      - delay: 300ms
+      - switch.turn_off: speaker_amp
+      - if:
+          condition:
+            and:
+              - switch.is_off: mute
+              - lambda: return id(ha_connected);
+              - not:
+                  voice_assistant.is_running:
+              - not:
+                  micro_wake_word.is_running:
+          then:
+            - micro_wake_word.start:
 
 micro_wake_word:
   id: mww
   microphone:
     microphone: i2s_mic
-    gain_factor: 4
+    gain_factor: 1
   models:
     - model: ${wake_word_1}
     - model: ${wake_word_2}
@@ -182,12 +276,11 @@ voice_assistant:
   id: va
   microphone:
     microphone: i2s_mic
-    gain_factor: 4
-  speaker: i2s_spk
+    gain_factor: 1
+  media_player: stick_player
   micro_wake_word: mww
   noise_suppression_level: 2
   auto_gain: 31dBFS
-  volume_multiplier: 2.0
   on_wake_word_detected:
     - lambda: id(va_phase) = 1;
     - script.execute: draw_display
@@ -198,20 +291,34 @@ voice_assistant:
     - lambda: id(va_phase) = 2;
     - script.execute: draw_display
   on_tts_start:
-    - lambda: id(va_phase) = 3;
+    # x = the reply text. Replies that are technical errors from HA/the AI
+    # service (e.g. "Generic error talking to API: …") are not read out;
+    # the stick speaks a short Hebrew message instead (see on_announcement).
+    - lambda: |-
+        std::string t = x;
+        std::transform(t.begin(), t.end(), t.begin(), ::tolower);
+        bool err = t.find("error") != std::string::npos
+                || t.find("sorry, i had a problem") != std::string::npos
+                || t.find("unexpected") != std::string::npos
+                || t.find("traceback") != std::string::npos;
+        id(reply_is_error) = err;
+        id(va_phase) = err ? 4 : 3;
+        if (err) ESP_LOGW("reply", "Suppressing technical error reply: %s", x.c_str());
     - script.execute: draw_display
-  on_tts_stream_start:
-    - switch.turn_on: speaker_amp
-  on_tts_stream_end:
-    - delay: 300ms
-    - switch.turn_off: speaker_amp
   on_end:
     - wait_until:
         not:
           voice_assistant.is_running:
-    - switch.turn_off: speaker_amp
-    - lambda: |-
-        if (id(va_phase) != 4) id(va_phase) = 0;
+    - wait_until:
+        not:
+          media_player.is_announcing: stick_player
+    # Keep the error face visible for a few seconds, then go back to Ready
+    - if:
+        condition:
+          lambda: return id(va_phase) == 4;
+        then:
+          - delay: 3s
+    - lambda: id(va_phase) = 0;
     - script.execute: draw_display
     - if:
         condition:
@@ -265,6 +372,11 @@ switch:
       - script.execute: draw_display
 
 binary_sensor:
+  - platform: template
+    id: charging
+    name: Charging
+    device_class: battery_charging
+
   # Front button: push-to-talk (press to start, press again to stop)
   - platform: gpio
     id: key1
@@ -305,6 +417,9 @@ globals:
   - id: va_phase        # 0 idle, 1 listening, 2 thinking, 3 replying, 4 error
     type: int
     initial_value: "0"
+  - id: reply_is_error
+    type: bool
+    initial_value: "false"
   - id: ha_connected
     type: bool
     initial_value: "false"
@@ -330,28 +445,9 @@ spi:
     interface: hardware
 
 font:
-  - file: "gfonts://Roboto@700"
-    id: font_big
-    size: 30
-  - file: "gfonts://Roboto"
-    id: font_small
-    size: 16
-
-color:
-  - id: c_idle
-    hex: "1E293B"
-  - id: c_listen
-    hex: "2563EB"
-  - id: c_think
-    hex: "D97706"
-  - id: c_reply
-    hex: "16A34A"
-  - id: c_error
-    hex: "DC2626"
-  - id: c_muted
-    hex: "4B5563"
-  - id: c_white
-    hex: "FFFFFF"
+  - file: "gfonts://Roboto@500"
+    id: font_tiny
+    size: 12
 
 display:
   - platform: mipi_spi
@@ -369,32 +465,252 @@ display:
       offset_width: 52
       offset_height: 40
     rotation: 90
-    update_interval: never
+    # Redraw ~7x per second for the face animations
+    update_interval: 150ms
     auto_clear_enabled: false
     lambda: |-
-      Color bg;
-      const char *title;
-      const char *hint;
-      if (!id(ha_connected)) {
-        bg = id(c_error); title = "Offline"; hint = "Waiting for Home Assistant";
-      } else if (id(mute).state) {
-        bg = id(c_muted); title = "Muted"; hint = "Side button to unmute";
-      } else {
-        switch (id(va_phase)) {
-          case 1:  bg = id(c_listen); title = "Listening"; hint = "Speak now..."; break;
-          case 2:  bg = id(c_think);  title = "Thinking";  hint = "Asking Home Assistant"; break;
-          case 3:  bg = id(c_reply);  title = "Replying";  hint = ""; break;
-          case 4:  bg = id(c_error);  title = "Error";     hint = "Check the HA logs"; break;
-          default: bg = id(c_idle);   title = "Ready";     hint = "Say \"Okay Nabu\""; break;
+      const int W = it.get_width();   // 240
+      const int H = it.get_height();  // 135
+      const uint32_t t = millis();
+      const Color black(0, 0, 0), white(255, 255, 255), dim(90, 90, 100);
+
+      // ---------- state ----------
+      // 0 ready, 1 listening, 2 thinking, 3 replying, 4 error, 5 muted, 6 offline
+      int st = !id(ha_connected) ? 6 : (id(mute).state ? 5 : id(va_phase));
+      Color acc; const char *label;
+      switch (st) {
+        case 1:  acc = Color(80, 160, 255);  label = "Listening"; break;
+        case 2:  acc = Color(255, 170, 40);  label = "Thinking";  break;
+        case 3:  acc = Color(60, 220, 120);  label = "Replying";  break;
+        case 4:  acc = Color(255, 70, 70);   label = "Error";     break;
+        case 5:  acc = Color(130, 130, 140); label = "Muted";     break;
+        case 6:  acc = Color(255, 70, 70);   label = "Offline";   break;
+        default: acc = Color(0, 210, 220);   label = "Ready";     break;
+      }
+      it.fill(black);
+
+      // ---------- status bar ----------
+      // Wi-Fi bars (left)
+      bool wifi_ok = wifi::global_wifi_component->is_connected();
+      float rssi = id(wifi_rssi).state;
+      int bars = !wifi_ok ? 0 : (std::isnan(rssi) ? 2 : (rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : 1));
+      for (int i = 0; i < 4; i++) {
+        int bh = 3 + i * 3, x = 6 + i * 5, y = 15 - bh;
+        if (i < bars) it.filled_rectangle(x, y, 3, bh, white);
+        else it.rectangle(x, y, 3, bh, dim);
+      }
+      if (!wifi_ok) it.line(4, 2, 25, 16, Color(255, 70, 70));
+      // state label (center)
+      it.print(W / 2, 1, id(font_tiny), acc, TextAlign::TOP_CENTER, label);
+      // battery (right)
+      float pct = id(battery_level).state;
+      const int bx = W - 30, by = 3, bw = 22, bhh = 11;
+      it.rectangle(bx, by, bw, bhh, white);
+      it.filled_rectangle(bx + bw, by + 3, 2, 5, white);
+      if (!std::isnan(pct)) {
+        int fw = (int) ((bw - 4) * pct / 100.0f);
+        Color bc = pct < 20 ? Color(255, 70, 70) : (pct < 40 ? Color(255, 170, 40) : Color(60, 220, 120));
+        if (fw > 0) it.filled_rectangle(bx + 2, by + 2, fw, bhh - 4, bc);
+        it.printf(bx - 4, 1, id(font_tiny), white, TextAlign::TOP_RIGHT, "%.0f%%", pct);
+      }
+      if (id(charging).state) {
+        int bcx = bx + bw / 2, bcy = by + bhh / 2;
+        Color yel(255, 230, 0);
+        it.filled_triangle(bcx + 2, bcy - 6, bcx - 4, bcy + 1, bcx, bcy + 1, yel);
+        it.filled_triangle(bcx - 2, bcy + 6, bcx + 4, bcy - 1, bcx, bcy - 1, yel);
+      }
+
+      // ---------- drawing helpers ----------
+      auto capsule = [&](int x, int y, int w, int h, Color c) {   // centered, vertical
+        if (h <= w) { it.filled_rectangle(x - w / 2, y - h / 2, w, std::max(h, 3), c); return; }
+        int r = w / 2;
+        it.filled_rectangle(x - r, y - h / 2 + r, w, h - 2 * r, c);
+        it.filled_circle(x, y - h / 2 + r, r, c);
+        it.filled_circle(x, y + h / 2 - r, r, c);
+      };
+      auto thick = [&](int x1, int y1, int x2, int y2, Color c) {
+        for (int d = -1; d <= 1; d++) { it.line(x1, y1 + d, x2, y2 + d, c); it.line(x1 + d, y1, x2 + d, y2, c); }
+      };
+      auto curve = [&](int x, int y, int w, int depth, Color c) {  // depth>0 smile, <0 frown
+        int px = x - w / 2, py = y;
+        for (int i = 1; i <= 14; i++) {
+          float u = -1.0f + 2.0f * i / 14.0f;
+          int nx = x + (int) (u * w / 2), ny = y + (int) (depth * (1.0f - u * u));
+          thick(px, py, nx, ny, c);
+          px = nx; py = ny;
+        }
+      };
+
+      // ---------- face ----------
+      const int cx = W / 2, cy = 78, ex = 38;
+      const float tt = t / 1000.0f;
+      switch (st) {
+        case 1: {  // LISTENING: wide open eyes, small "o" mouth, sound waves both sides
+          for (int s = -1; s <= 1; s += 2) {
+            it.filled_circle(cx + s * ex, cy - 10, 18, acc);
+            it.filled_circle(cx + s * ex, cy - 10, 7, black);
+          }
+          it.filled_circle(cx, cy + 26, 8, acc);
+          it.filled_circle(cx, cy + 26, 4, black);
+          for (int k = 0; k < 3; k++) {
+            int h = 6 + (int) (fabsf(sinf(tt * 9.0f + k * 1.3f)) * 26.0f);
+            int dx = 72 + k * 9;
+            it.filled_rectangle(cx - dx - 3, cy - h / 2, 4, h, acc);
+            it.filled_rectangle(cx + dx, cy - h / 2, 4, h, acc);
+          }
+          break;
+        }
+        case 2: {  // THINKING: pupils looking up-right (and drifting), raised brow, crooked mouth, thought dots
+          int look = (int) (sinf(tt * 2.0f) * 2.0f);
+          for (int s = -1; s <= 1; s += 2) {
+            it.filled_circle(cx + s * ex, cy - 10, 15, acc);
+            it.filled_circle(cx + s * ex + 6 + look, cy - 16, 6, black);
+          }
+          thick(cx + ex - 14, cy - 32, cx + ex + 12, cy - 40, acc);
+          thick(cx - 10, cy + 26, cx + 16, cy + 22, acc);
+          int n = (t / 350) % 4;
+          for (int k = 0; k < n; k++) it.filled_circle(cx + 74 + k * 10, cy - 34 - k * 8, 3 + k, acc);
+          break;
+        }
+        case 3: {  // REPLYING: happy ^ ^ eyes, talking mouth
+          for (int s = -1; s <= 1; s += 2) {
+            int x = cx + s * ex;
+            thick(x - 13, cy - 4, x, cy - 18, acc);
+            thick(x, cy - 18, x + 13, cy - 4, acc);
+          }
+          int r = 5 + (int) (fabsf(sinf(tt * 11.0f)) * 9.0f);
+          it.filled_circle(cx, cy + 24, r, acc);
+          it.filled_circle(cx, cy + 24 - r / 3, std::max(r - 4, 1), black);
+          break;
+        }
+        case 4: {  // ERROR: X eyes, frown
+          for (int s = -1; s <= 1; s += 2) {
+            int x = cx + s * ex, y = cy - 10;
+            thick(x - 11, y - 11, x + 11, y + 11, acc);
+            thick(x - 11, y + 11, x + 11, y - 11, acc);
+          }
+          curve(cx, cy + 32, 40, -9, acc);
+          break;
+        }
+        case 5: {  // MUTED: sleeping, closed eyes + floating z's
+          for (int s = -1; s <= 1; s += 2) curve(cx + s * ex, cy - 10, 26, 5, acc);
+          thick(cx - 8, cy + 26, cx + 8, cy + 26, acc);
+          int f = (t / 120) % 30;
+          it.print(cx + 64 + f / 3, cy - 10 - f, id(font_tiny), acc, TextAlign::CENTER, "z");
+          it.print(cx + 78 + f / 4, cy - 26 - f / 2, id(font_tiny), acc, TextAlign::CENTER, "Z");
+          break;
+        }
+        case 6: {  // OFFLINE: dash eyes, flat mouth, slow pulse
+          Color c = ((t / 700) % 2) ? acc : Color(120, 30, 30);
+          for (int s = -1; s <= 1; s += 2) thick(cx + s * ex - 12, cy - 10, cx + s * ex + 12, cy - 10, c);
+          thick(cx - 14, cy + 26, cx + 14, cy + 26, c);
+          break;
+        }
+        default: {  // READY: calm face, looks around, blinks, gentle bob
+          int bob = (int) (sinf(tt * 1.6f) * 2.0f);
+          int gaze = (int) (sinf(tt * 0.7f) * 7.0f);
+          bool blink = (t % 4200) < 140 || ((t % 9100) > 300 && (t % 9100) < 420);
+          for (int s = -1; s <= 1; s += 2)
+            capsule(cx + s * ex + gaze, cy - 10 + bob, 24, blink ? 4 : 36, acc);
+          curve(cx + gaze / 2, cy + 24 + bob, 38, 9, acc);
+          break;
         }
       }
-      it.fill(bg);
-      it.print(it.get_width() / 2, it.get_height() / 2 - 12, id(font_big), id(c_white),
-               TextAlign::CENTER, title);
-      it.print(it.get_width() / 2, it.get_height() / 2 + 26, id(font_small), id(c_white),
-               TextAlign::CENTER, hint);
+
+# ---------------------------------------------------------------------
+#  Mic tuning (live, from Home Assistant – no reflash needed)
+#  ESPHome's ES8311 driver sets the analog PGA to max (30 dB); M5Stack's
+#  own driver uses the minimum. These let us find the right level.
+# ---------------------------------------------------------------------
+number:
+  - platform: template
+    id: mic_pga
+    name: Mic analog gain (x3 dB)
+    icon: mdi:microphone-plus
+    entity_category: config
+    min_value: 0
+    max_value: 10
+    step: 1
+    initial_value: 3
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_mic_gain
+  - platform: template
+    id: mic_digital
+    name: Mic digital gain (x6 dB)
+    icon: mdi:tune-vertical
+    entity_category: config
+    min_value: 0
+    max_value: 7
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_mic_gain
+
+sensor:
+  - platform: wifi_signal
+    id: wifi_rssi
+    name: WiFi signal
+    update_interval: 30s
+  - platform: template
+    id: battery_voltage
+    name: Battery voltage
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: 30s
+    lambda: |-
+      // M5PM1: VBAT in mV at 0x22 (low) / 0x23 (high); CHG_STAT = GPIO0 in 0x12 (low = charging)
+      uint8_t in = 0xFF;
+      if (id(pm1).read_byte(0x12, &in)) id(charging).publish_state((in & 0x01) == 0);
+      uint8_t b[2] = {0, 0};
+      if (!id(pm1).read_bytes(0x22, b, 2)) return NAN;
+      return ((b[1] << 8) | b[0]) / 1000.0f;
+    on_value:
+      - component.update: battery_level
+  - platform: template
+    id: battery_level
+    name: Battery
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    lambda: |-
+      float v = id(battery_voltage).state;
+      if (std::isnan(v) || v < 2.5f) return NAN;
+      float p = (v - 3.30f) / (4.15f - 3.30f) * 100.0f;
+      return std::max(0.0f, std::min(100.0f, p));
+  # Live mic level while the mic is running (wake word / listening).
+  # Silence ≈ -70…-50 dBFS, normal speech ≈ -30…-10, clipping ≈ 0.
+  - platform: sound_level
+    microphone: i2s_mic
+    passive: true
+    measurement_duration: 1000ms
+    peak:
+      name: Mic peak level
+    rms:
+      name: Mic RMS level
 
 script:
+  - id: apply_mic_gain
+    mode: queued
+    then:
+      - lambda: |-
+          // REG14: bit4 = Mic1p/Mic1n input, bits3:0 = PGA gain (0..10, 3 dB steps)
+          uint8_t pga = (uint8_t) id(mic_pga).state;
+          if (pga > 10) pga = 10;
+          id(codec_probe).write_byte(0x14, 0x10 | pga);
+          // REG16: ADC digital gain scale (0..7, 6 dB steps)
+          uint8_t dg = (uint8_t) id(mic_digital).state;
+          if (dg > 7) dg = 7;
+          id(codec_probe).write_byte(0x16, dg);
+          ESP_LOGI("codec", "Mic gain: analog %u dB, digital %u dB", pga * 3, dg * 6);
+
   - id: draw_display
     mode: restart
     then:

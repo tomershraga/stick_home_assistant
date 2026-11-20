@@ -1,0 +1,108 @@
+# =====================================================================
+#  ONE general "Read details" tool for the AI
+#
+#  The AI already sees the STATE of exposed entities, but not their
+#  ATTRIBUTES – and many integrations (e.g. Mashov homework/grades) keep the
+#  real data in attributes. This tool lets the AI read the attributes of any
+#  entity you mark with the label "voice_details". Works for every current and
+#  future integration – no per-device scripts.
+#
+#  Setup:
+#   1. Settings → Areas, labels & zones → Labels → + Create label
+#      → name: voice_details → Create.
+#   2. Add that label to every entity the AI may read in detail
+#      (open the entity → ⚙️ → Labels → voice_details), e.g. the Mashov
+#      "Homework" sensor. The entity itself does NOT need to be exposed.
+#   3. Scripts → + Create script → ⋮ (top-right) → Edit in YAML → paste the
+#      block below → Save. Its English alias "Read details" makes the id read_details.
+#      (Delete the old Hebrew-named "קרא פרטים מהבית" script.)
+#   4. Voice assistants → Expose → expose the script "Read details".
+#
+#  Privacy: whatever this tool returns is sent to the AI service.
+#  Only label entities you're OK sending.
+# =====================================================================
+alias: Read details
+description: >-
+  Reads detailed information (attributes such as homework lists, grades,
+  timetables) from Home Assistant entities marked for voice reading – e.g.
+  Mashov (משוב) school data. Always pass ONE text field "query":
+  first "list" to see the available entities and their attribute names,
+  then "<entity_id> <attribute>" (e.g. "sensor.mashov_homework formatted_by_date")
+  or just "<entity_id>" for all attributes. Then answer briefly in Hebrew.
+mode: parallel
+fields:
+  # (named "query", not "target" – "target" is a reserved word in HA actions)
+  query:
+    name: Query
+    description: '"list", or "<entity_id> <attribute>", or "<entity_id>"'
+    required: true
+    selector:
+      text: {}
+sequence:
+  - variables:
+      # Claude has no tight token-per-minute cap, so a whole timetable (~8K chars) fits
+      max_chars: 9000
+      # Day of week in Hebrew, so the AI can answer "today"/"tomorrow" questions
+      weekday: "{{ ['שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת', 'ראשון'][now().weekday()] }}"
+      allowed: "{{ label_entities('voice_details') }}"
+      # Tolerate commas, quotes, brackets or "entity_id=" around the values
+      # Accepts "query" (current format) and also "entity" + "attribute"
+      # (older format the AI may still use from a cached tool definition)
+      raw_query: "{{ query if (query is defined and query) else ((entity if entity is defined and entity else '') ~ ' ' ~ (attribute if attribute is defined and attribute else '')) }}"
+      parts: "{{ (raw_query | string | replace(',', ' ') | replace('\"', ' ') | replace(\"'\", ' ') | replace('[', ' ') | replace(']', ' ') | replace('entity_id=', ' ') | replace('attribute=', ' ')).split() }}"
+      ent: "{{ parts[0] if (parts | length > 0 and parts[0] | lower != 'list') else '' }}"
+      attr: "{{ parts[1] if parts | length > 1 else '' }}"
+      # Detect a Mashov-style timetable (items with timeTable/groupDetails)
+      tt_items: "{{ state_attr(ent, 'items') if ent else none }}"
+      is_timetable: "{{ tt_items is not none and tt_items is not string and (tt_items | count) > 0 and tt_items[0] is mapping and 'timeTable' in tt_items[0] }}"
+      result: >-
+        {% if not ent %}
+          {% set ns = namespace(out=[]) %}
+          {% for e in allowed %}
+            {% set ns.out = ns.out + [{
+                'entity_id': e,
+                'name': state_attr(e, 'friendly_name'),
+                'state': states(e),
+                'attributes': (states[e].attributes.keys() | list) if states[e] is not none else []
+            }] %}
+          {% endfor %}
+          {{ {'today': now().strftime('%d/%m/%Y'), 'weekday': weekday, 'entities': ns.out} }}
+        {% elif ent in allowed and is_timetable and attr in ['', 'items', 'formatted_by_date', 'formatted_by_subject'] %}
+          {#- Mashov-style timetable: return a compact per-day summary instead of raw JSON -#}
+          {% set items = state_attr(ent, 'items') %}
+          {% set names = ['', 'ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'] %}
+          {% set ns = namespace(lines=[]) %}
+          {% for d in range(1, 8) %}
+            {% set day_items = items | selectattr('timeTable.day', 'eq', d) | sort(attribute='timeTable.lesson') | list %}
+            {% if day_items %}
+              {% set ln = namespace(parts=[], seen=[]) %}
+              {% for it in day_items %}
+                {% set key = it.timeTable.lesson ~ ' ' ~ it.groupDetails.subjectName %}
+                {% if key not in ln.seen %}
+                  {% set ln.seen = ln.seen + [key] %}
+                  {% set ln.parts = ln.parts + [key] %}
+                {% endif %}
+              {% endfor %}
+              {% set ns.lines = ns.lines + [names[d] ~ ': ' ~ (ln.parts | join(', '))] %}
+            {% endif %}
+          {% endfor %}
+          {{ {'entity_id': ent, 'today': now().strftime('%d/%m/%Y'), 'weekday': weekday,
+              'timetable_by_day': ns.lines,
+              'format': 'each line = day: lesson-number subject, in lesson order'} }}
+        {% elif ent not in allowed %}
+          {{ {'error': 'Entity ' ~ ent ~ ' is not available for reading (no voice_details label). Use only entity_ids returned by "list".',
+              'available': allowed} }}
+        {% elif attr %}
+          {% set v = state_attr(ent, attr) %}
+          {% set txt = v | to_json(ensure_ascii=False) if v is not string else v %}
+          {{ {'entity_id': ent, 'state': states(ent), 'attribute': attr,
+              'value': txt[:max_chars], 'truncated': (txt | length) > max_chars,
+              'today': now().strftime('%d/%m/%Y'), 'weekday': weekday} }}
+        {% else %}
+          {% set txt = states[ent].attributes | to_json(ensure_ascii=False) %}
+          {{ {'entity_id': ent, 'state': states(ent),
+              'attributes': txt[:max_chars], 'truncated': (txt | length) > max_chars,
+              'today': now().strftime('%d/%m/%Y'), 'weekday': weekday} }}
+        {% endif %}
+  - stop: done
+    response_variable: result
