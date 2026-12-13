@@ -1,0 +1,239 @@
+# =====================================================================
+#  "Weather report" – voice tool for the AI
+#
+#  Lets you ask "Okay Nabu, מה מזג האוויר?", "כמה מעלות בחוץ?",
+#  "מה ללבוש היום?", "צריך מטרייה מחר?". Claude calls this script, gets the
+#  current weather + the forecast for the hours you'll be out + a clothing
+#  hint, and answers in one short Hebrew sentence.
+#
+#  Uses the weather entity HA created at onboarding (Met.no, usually
+#  weather.forecast_home) – free, no API key.
+#
+#  Setup:
+#   1. Settings → Devices & services → check you have a weather entity
+#      (Met.no / "Forecast Home"). If not: Add integration → Meteorologisk
+#      institutt (Met.no) → your home location.
+#   2. Settings → Entities → search "weather." → copy its entity id. If it is
+#      not weather.forecast_home, change `weather_entity` below.
+#   3. Scripts → + Create script → ⋮ → Edit in YAML → paste the block below →
+#      Save. The English alias makes the id script.weather_report.
+#   4. Voice assistants → Expose → expose the script "Weather report".
+#      (No need to expose the weather entity itself.)
+#   5. Update the agent's Instructions from claude-instructions-he.md.
+#
+#  Field `when`: "now" (next 6 hours – the default, "I'm going out"),
+#  "today" (rest of today), "tonight" (18:00–06:00) or "tomorrow" (07:00–22:00).
+#  Hebrew words (עכשיו / היום / הערב / מחר) work too.
+# =====================================================================
+alias: Weather report
+description: >-
+  Weather outside: current temperature, feels-like temperature, rain, wind and
+  UV, the forecast for the coming hours, and a clothing hint. Use it for ANY
+  question about the weather, the temperature outside, rain / umbrella, or what
+  to wear when going out (e.g. "מה מזג האוויר?", "כמה מעלות בחוץ?",
+  "מה ללבוש?", "צריך מטרייה?", "יהיה קר הערב?", "מה ללבוש מחר?").
+  Pass ONE text field "when": "now" (default – next hours), "today",
+  "tonight" or "tomorrow". Then answer briefly in Hebrew.
+icon: mdi:weather-partly-cloudy
+mode: parallel
+fields:
+  when:
+    name: When
+    description: '"now", "today", "tonight" or "tomorrow"'
+    required: true
+    selector:
+      text: {}
+sequence:
+  - variables:
+      # ↓↓ change if your weather entity has another id
+      weather_entity: weather.forecast_home
+      w: "{{ (when if (when is defined and when) else 'now') | string | lower | trim }}"
+      period: >-
+        {%- if 'tomorrow' in w or 'מחר' in w -%}tomorrow
+        {%- elif 'night' in w or 'evening' in w or 'ערב' in w or 'לילה' in w -%}tonight
+        {%- elif 'today' in w or 'היום' in w -%}today
+        {%- else -%}now{%- endif -%}
+      hourly_resp: {}
+      daily_resp: {}
+  # Met.no supports both; continue_on_error keeps it working with providers that don't
+  - action: weather.get_forecasts
+    target:
+      entity_id: "{{ weather_entity }}"
+    data:
+      type: hourly
+    response_variable: hourly_resp
+    continue_on_error: true
+  - action: weather.get_forecasts
+    target:
+      entity_id: "{{ weather_entity }}"
+    data:
+      type: daily
+    response_variable: daily_resp
+    continue_on_error: true
+  - variables:
+      cond_he:
+        clear-night: בהיר
+        cloudy: מעונן
+        exceptional: מזג אוויר חריג
+        fog: ערפל
+        hail: ברד
+        lightning: סופות רעמים
+        lightning-rainy: גשם וסופות רעמים
+        partlycloudy: מעונן חלקית
+        pouring: גשם כבד
+        rainy: גשום
+        snowy: שלג
+        snowy-rainy: שלג וגשם
+        sunny: שמשי
+        windy: רוח חזקה
+        windy-variant: רוח חזקה ועננים
+      rainy_conds: ["rainy", "pouring", "lightning-rainy", "hail", "snowy-rainy", "snowy"]
+      weekday: "{{ ['שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת', 'ראשון'][now().weekday()] }}"
+      wind_unit: "{{ state_attr(weather_entity, 'wind_speed_unit') or 'km/h' }}"
+      to_kmh: "{{ {'km/h': 1, 'm/s': 3.6, 'mph': 1.609, 'kn': 1.852, 'ft/s': 1.097}.get(wind_unit, 1) }}"
+      cur_t: "{{ state_attr(weather_entity, 'temperature') | float(none) }}"
+      cur_rh: "{{ state_attr(weather_entity, 'humidity') | float(50) }}"
+      cur_wind: "{{ (state_attr(weather_entity, 'wind_speed') | float(0)) * (to_kmh | float(1)) }}"
+      cur_uv: "{{ state_attr(weather_entity, 'uv_index') | float(0) }}"
+      hourly: >-
+        {{ hourly_resp[weather_entity].forecast
+           if (hourly_resp is mapping and weather_entity in hourly_resp) else [] }}
+      daily: >-
+        {{ daily_resp[weather_entity].forecast
+           if (daily_resp is mapping and weather_entity in daily_resp) else [] }}
+      result: >-
+        {#- Feels-like (Steadman apparent temperature): humidity makes heat feel hotter, wind makes cold feel colder -#}
+        {%- macro feels(t, rh, wind_kmh) -%}
+          {%- set vp = rh / 100 * 6.105 * (2.718281828 ** (17.27 * t / (237.7 + t))) -%}
+          {{- (t + 0.33 * vp - 0.70 * (wind_kmh / 3.6) - 4.0) | round(1) -}}
+        {%- endmacro -%}
+        {%- if states(weather_entity) in ['unknown', 'unavailable'] or cur_t is none -%}
+          {{ {'error': 'Weather entity ' ~ weather_entity ~ ' is not available'} }}
+        {%- else -%}
+        {%- set now_ = now() -%}
+        {%- if period == 'now' -%}
+          {%- set start = now_ - timedelta(minutes=59) -%}{%- set end = now_ + timedelta(hours=6) -%}
+          {%- set day_date = now_.date() -%}
+        {%- elif period == 'today' -%}
+          {%- set start = now_ - timedelta(minutes=59) -%}{%- set end = today_at('23:59') -%}
+          {%- set day_date = now_.date() -%}
+        {%- elif period == 'tonight' -%}
+          {%- set start = [now_ - timedelta(minutes=59), today_at('18:00')] | max -%}
+          {%- set end = today_at('06:00') + timedelta(days=1) -%}
+          {%- set day_date = now_.date() -%}
+        {%- else -%}
+          {%- set start = today_at('07:00') + timedelta(days=1) -%}
+          {%- set end = today_at('22:00') + timedelta(days=1) -%}
+          {%- set day_date = (now_ + timedelta(days=1)).date() -%}
+        {%- endif -%}
+        {%- set ns = namespace(hours=[], tmin=100, tmax=-100, fmin=100, fmax=-100, rain=0, prob=0, wind=0, conds=[], rain_hours=[], n=0) -%}
+        {%- for f in hourly -%}
+          {%- set dt = as_datetime(f.datetime) | as_local -%}
+          {%- if start <= dt <= end -%}
+            {%- set t = f.temperature | float(0) -%}
+            {%- set rh = (f.humidity if (f.humidity is defined and f.humidity is not none) else cur_rh) | float(50) -%}
+            {%- set ws = (f.wind_speed if (f.wind_speed is defined and f.wind_speed is not none) else 0) | float(0) * (to_kmh | float(1)) -%}
+            {%- if f.apparent_temperature is defined and f.apparent_temperature is not none -%}
+              {%- set fl = f.apparent_temperature | float(t) -%}
+            {%- else -%}
+              {%- set fl = feels(t, rh, ws) | float(t) -%}
+            {%- endif -%}
+            {%- set mm = (f.precipitation if (f.precipitation is defined and f.precipitation is not none) else 0) | float(0) -%}
+            {%- set pr = (f.precipitation_probability if (f.precipitation_probability is defined and f.precipitation_probability is not none) else 0) | float(0) -%}
+            {%- set c = f.condition | default('') -%}
+            {%- set ns.n = ns.n + 1 -%}
+            {%- set ns.tmin = [ns.tmin, t] | min -%}{%- set ns.tmax = [ns.tmax, t] | max -%}
+            {%- set ns.fmin = [ns.fmin, fl] | min -%}{%- set ns.fmax = [ns.fmax, fl] | max -%}
+            {%- set ns.rain = ns.rain + mm -%}{%- set ns.prob = [ns.prob, pr] | max -%}
+            {%- set ns.wind = [ns.wind, ws] | max -%}
+            {%- set ch = cond_he.get(c, c) -%}
+            {%- if ch and ch not in ns.conds -%}{%- set ns.conds = ns.conds + [ch] -%}{%- endif -%}
+            {%- if mm >= 0.2 or pr >= 40 or c in rainy_conds -%}
+              {%- set ns.rain_hours = ns.rain_hours + [dt.strftime('%H:00')] -%}
+            {%- endif -%}
+            {%- set line = dt.strftime('%H:00') ~ ' ' ~ (t | round(0) | int) ~ '° (feels ' ~ (fl | round(0) | int) ~ '°) ' ~ ch
+                 ~ ((', rain ' ~ (mm | round(1)) ~ 'mm') if mm >= 0.1 else '')
+                 ~ ((' ' ~ (pr | int) ~ '%') if pr > 0 else '') -%}
+            {%- set ns.hours = ns.hours + [line] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {#- The daily forecast for the relevant day -#}
+        {%- set dd = namespace(item=none) -%}
+        {%- for d in daily -%}
+          {%- if dd.item is none and (as_datetime(d.datetime) | as_local).date() == day_date -%}{%- set dd.item = d -%}{%- endif -%}
+        {%- endfor -%}
+        {%- set day = none -%}
+        {%- if dd.item is not none -%}
+          {%- set d = dd.item -%}
+          {%- set day = {
+              'condition': cond_he.get(d.condition | default(''), d.condition | default('')),
+              'temp_max': d.temperature | default(none),
+              'temp_min': d.templow | default(none),
+              'rain_mm': d.precipitation | default(none),
+              'rain_chance': d.precipitation_probability | default(none)} -%}
+          {#- No hourly data for this window → fall back to the daily numbers -#}
+          {%- if ns.n == 0 and d.temperature is defined -%}
+            {%- set ns.tmax = d.temperature | float(0) -%}
+            {%- set ns.tmin = (d.templow if (d.templow is defined and d.templow is not none) else d.temperature) | float(0) -%}
+            {%- set ns.fmax = ns.tmax -%}{%- set ns.fmin = ns.tmin -%}
+            {%- set ns.rain = (d.precipitation if (d.precipitation is defined and d.precipitation is not none) else 0) | float(0) -%}
+            {%- set ns.prob = (d.precipitation_probability if (d.precipitation_probability is defined and d.precipitation_probability is not none) else 0) | float(0) -%}
+            {%- set ns.wind = ((d.wind_speed if (d.wind_speed is defined and d.wind_speed is not none) else 0) | float(0)) * (to_kmh | float(1)) -%}
+            {%- set ns.conds = [day.condition] -%}
+            {%- set ns.n = 1 -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if ns.n == 0 -%}
+          {#- Nothing at all → use the current conditions -#}
+          {%- set ns.tmin = cur_t -%}{%- set ns.tmax = cur_t -%}
+          {%- set ns.fmin = feels(cur_t, cur_rh, cur_wind) | float(cur_t) -%}{%- set ns.fmax = ns.fmin -%}
+          {%- set ns.wind = cur_wind -%}
+        {%- endif -%}
+        {%- set rain_expected = ns.rain >= 0.5 or ns.prob >= 40 or (ns.rain_hours | count) > 0 -%}
+        {#- Clothing hint (Israeli scale) – based on the COLDEST feels-like while you're out -#}
+        {%- set cold = ns.fmin -%}
+        {%- if cold >= 28 -%}{%- set base = 'בגדים קלים וקצרים' -%}
+        {%- elif cold >= 23 -%}{%- set base = 'חולצה קצרה' -%}
+        {%- elif cold >= 19 -%}{%- set base = 'חולצה קצרה, ושכבה דקה ליתר ביטחון' -%}
+        {%- elif cold >= 15 -%}{%- set base = 'חולצה ארוכה או סווטשירט' -%}
+        {%- elif cold >= 11 -%}{%- set base = "סווטשירט וג'קט" -%}
+        {%- elif cold >= 6 -%}{%- set base = 'מעיל חם' -%}
+        {%- else -%}{%- set base = 'מעיל חם, כובע וצעיף' -%}
+        {%- endif -%}
+        {%- set extra = namespace(items=[]) -%}
+        {%- if (ns.fmax - ns.fmin) >= 7 -%}{%- set extra.items = extra.items + ['שכבות – יש הבדל גדול בין החם לקר'] -%}{%- endif -%}
+        {%- if rain_expected -%}{%- set extra.items = extra.items + ['מטרייה או מעיל גשם'] -%}{%- endif -%}
+        {%- if ns.wind >= 30 -%}{%- set extra.items = extra.items + ['רוח חזקה – עדיף מעיל שעוצר רוח'] -%}{%- endif -%}
+        {%- if period in ['now', 'today'] and cur_uv >= 6 and 9 <= now_.hour <= 16 and not rain_expected -%}
+          {%- set extra.items = extra.items + ['כובע וקרם הגנה'] -%}
+        {%- endif -%}
+        {%- set out = {
+            'period': period,
+            'time_now': now_.strftime('%H:%M'),
+            'weekday': weekday,
+            'window': ([start, now_] | max).strftime('%H:%M') ~ '–' ~ end.strftime('%H:%M') ~ (' tomorrow' if period == 'tomorrow' else ''),
+            'temp_min': ns.tmin | round(0) | int, 'temp_max': ns.tmax | round(0) | int,
+            'feels_min': ns.fmin | round(0) | int, 'feels_max': ns.fmax | round(0) | int,
+            'conditions': ns.conds,
+            'rain_expected': rain_expected,
+            'rain_mm_total': ns.rain | round(1),
+            'rain_chance_max': ns.prob | int,
+            'rain_hours': ns.rain_hours,
+            'wind_max_kmh': ns.wind | round(0) | int,
+            'hours': ns.hours,
+            'day_forecast': day,
+            'clothing_hint': base ~ ((' + ' ~ (extra.items | join(' + '))) if extra.items else ''),
+            'units': 'temperatures °C, wind km/h'} -%}
+        {%- if period in ['now', 'today'] -%}
+          {%- set out = dict(out, current={
+              'temperature': cur_t | round(0) | int,
+              'feels_like': feels(cur_t, cur_rh, cur_wind) | float(cur_t) | round(0) | int,
+              'condition': cond_he.get(states(weather_entity), states(weather_entity)),
+              'humidity': cur_rh | int,
+              'wind_kmh': cur_wind | round(0) | int,
+              'uv_index': cur_uv}) -%}
+        {%- endif -%}
+        {{ out }}
+        {%- endif -%}
+  - stop: done
+    response_variable: result

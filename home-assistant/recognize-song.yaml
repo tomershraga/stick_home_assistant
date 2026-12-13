@@ -1,0 +1,33 @@
+# =====================================================================
+#  "Recognize song" – voice tool for the AI
+#
+#  Lets you say "Okay Nabu, איזה שיר מתנגן?". Claude calls this script,
+#  answers "מקשיב לשיר", and as soon as that reply has been spoken the stick
+#  starts its song mode (same as holding the front button ~1 s).
+#
+#  Setup:
+#   1. Scripts → + Create script → ⋮ → Edit in YAML → paste the block below → Save.
+#      The English alias makes the id script.recognize_song.
+#   2. Voice assistants → Expose → expose the script "Recognize song".
+#   3. If you renamed the stick, fix the action name: it is
+#      esphome.<device name with _ instead of ->_recognize_song
+#      (Settings → Tools → Actions → search "recognize_song").
+# =====================================================================
+alias: Recognize song
+description: >-
+  Identifies the song (title and artist) that is playing in the room right now.
+  Use it when the user asks what song is playing / who sings it / to recognize
+  a song (e.g. "איזה שיר זה?", "מי שר את זה?", "תזהה את השיר"). After calling
+  it, just tell the user you're listening – the stick listens to the music
+  itself and announces the result a few seconds later.
+icon: mdi:music-circle
+mode: single
+fields:
+  note:
+    name: Note
+    description: Optional – anything the user said about the song. Always send a string (may be empty).
+    required: true
+    selector:
+      text:
+sequence:
+  - action: esphome.m5stick_s3_voice_recognize_song

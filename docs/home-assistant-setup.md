@@ -11,7 +11,7 @@ Hebrew text-to-speech. New devices need **no code** – expose them in HA and gi
  Home Assistant – Assist pipeline "עוזר עברית"
    1. Speech-to-text ...... Whisper (Groq, language he)
    2. Conversation agent .. Claude Haiku 5.5 (Anthropic) + Device control
-        • tools: every exposed device, "AC control", "Read details"
+        • tools: every exposed device, "AC control", "Read details", "Recognize song", "Weather report"
    3. Text-to-speech ...... Google Translate (language iw = Hebrew)
      │ reply (FLAC file)
      ▼
@@ -47,6 +47,9 @@ Why these choices (learned the hard way):
 2. ESPHome Builder → **+ New device** → empty ESP32-S3 device named `m5stick-s3-voice`.
 3. Open its YAML editor and paste [`esphome/m5stick-s3-voice.yaml`](../esphome/m5stick-s3-voice.yaml).
 4. ESPHome Builder → **Secrets**: add the keys from [`esphome/secrets.yaml.example`](../esphome/secrets.yaml.example).
+   Also copy the folder [`esphome/components/voice_assistant`](../esphome/components/voice_assistant) to
+   `/config/esphome/components/voice_assistant` on HA (Samba / File editor / Studio Code Server app) – a patched
+   copy of ESPHome's component that plays long replies only once they're complete (see Troubleshooting).
 5. First install over USB: **Install → Manual download → Factory format**, then <https://web.esphome.io> (Chrome/Edge).
    **Download mode:** with USB connected, hold the **side button ~2 s until the green LED blinks**, then pick the
    (new) port in the Connect dialog. Use a data USB-C cable. Later updates: **Install → Wirelessly**.
@@ -128,19 +131,92 @@ No scripts needed – Claude controls them with HA's built-in tools.
 | | |
 |---|---|
 | "Okay Nabu" / "Hey Jarvis" | start listening |
-| Front button | push-to-talk / stop |
+| Front button | short press: push-to-talk / stop · hold ~1 s: recognise the song playing |
 | Side button | mute / unmute the wake word |
-| Screen | animated face per state (ready, listening, thinking, replying, error, muted, offline), status bar with Wi-Fi bars, state and battery % (⚡ when charging) |
+| Screen | animated face per state (ready, listening, thinking, replying, error, muted, offline), song mode (equalizer while listening, then a title + artist card for 30 s), status bar with Wi-Fi bars, state and battery % (⚡ when charging) |
 | HA entities | Stick speaker (media player, volume), Battery, Battery voltage, Charging, WiFi signal, Mic analog/digital gain, Mic peak/RMS level, Mute wake word |
 | Errors | technical error replies ("Generic error talking to API…") are not read out – the stick shows the error face and HA speaks *"משהו השתבש ולא הצלחתי לבצע את הפקודה. אפשר לראות את השגיאה בלוגים."* |
 
-## 10. Test
+## 10. Song recognition – "what song is playing?"
+
+Hold the stick's **front button ~1 s** (or say *"Okay Nabu, איזה שיר מתנגן?"*): the stick listens to the music for
+~8 s, Shazam identifies it, the screen shows the **title and artist** (Hebrew included) and the stick says
+*"השיר הוא … של …"*. Free, no account or API key.
+
+```
+ hold button / "איזה שיר מתנגן?" (→ tool recognize_song → ESPHome action recognize_song)
+     │ stick sets its Assistant select to "זיהוי שיר", streams ~8 s of music (no silence detection)
+     ▼
+ Pipeline "זיהוי שיר"
+   1. Speech-to-text ...... Song recognition (Shazam)  → "שיר: <title> | אמן: <artist>"
+   2. Conversation agent .. "Song announcer" (built into the integration, no AI) → "השיר הוא <title> של <artist>"
+   3. Text-to-speech ...... Google Translate, iw
+     ▼
+ stick shows the song card for 30 s and switches its Assistant back to "עוזר עברית"
+```
+
+1. **Install the integration** – copy [`custom_components/song_recognition`](../custom_components/song_recognition)
+   to `/config/custom_components/song_recognition` on HA (Samba / File editor / Studio Code Server app),
+   or HACS → ⋮ → Custom repositories → this repo (Integration). Restart HA.
+2. **Add integration** *Song Recognition (Shazam)* → listen time **8 s** (raise to 10–12 if it misses songs).
+   This creates the STT engine, the **Song announcer** conversation agent and the sensor **Last recognized song**
+   (attributes: title, artist, album, year, cover art, Shazam link, audio level, last error).
+3. **Song announcer** – nothing to set up: it's part of the integration. Don't use Claude here – the stick
+   continues the same conversation across both pipelines and Anthropic rejects the main agent's history
+   (`Invalid signature in thinking block … bound to a different conversation`).
+4. **Pipeline** – Settings → Voice assistants → Add assistant **`זיהוי שיר`** (exactly this name – the stick
+   selects it by name): language Hebrew, conversation agent **Song announcer**,
+   speech-to-text **Song recognition (Shazam)**, text-to-speech Google Translate **iw**.
+   Keep the stick's own **Assistant** = `עוזר עברית`.
+5. **Voice trigger (optional)** – create the script from
+   [`home-assistant/recognize-song.yaml`](../home-assistant/recognize-song.yaml) and expose it; the main
+   instructions ([`claude-instructions-he.md`](../home-assistant/claude-instructions-he.md)) already tell Claude to use it.
+6. **Flash** the updated YAML. Check the substitutions `assistant_select` (the stick's *Assistant* select,
+   usually `select.stick_voice_assistant`), `main_pipeline`, `song_pipeline` match yours.
+
+Automations can use the sensor or the `song_recognition_result` event (e.g. log every song, show the cover on a
+dashboard).
+
+## 11. Weather and what to wear
+
+Say *"Okay Nabu, מה מזג האוויר?"*, *"כמה מעלות בחוץ?"*, *"מה ללבוש היום?"*, *"צריך מטרייה מחר?"* or
+*"יהיה קר הערב?"*. Claude calls one tool, gets the current weather, the forecast for the hours you'll be out and a
+clothing hint, and answers e.g. *"עכשיו 14 מעלות ומרגיש כמו 10, וב-15:00 צפוי גשם – קח סווטשירט וג'קט ומטרייה."*
+Free – it uses HA's own weather entity (Met.no), no API key.
+
+```
+ "מה ללבוש?" → Claude → tool weather_report (when = now | today | tonight | tomorrow)
+     │ weather.get_forecasts (hourly + daily) on weather.forecast_home
+     ▼
+ current temp / feels-like / humidity / wind / UV, min–max and feels-like for the window,
+ rain mm + rain hours, conditions in Hebrew, compact hourly list, clothing_hint
+```
+
+1. **Weather entity** – Settings → Entities → search `weather.`. Onboarding usually created
+   `weather.forecast_home` (Met.no). If there is none: Add integration **Meteorologisk institutt (Met.no)**.
+2. **Script** – create it from [`home-assistant/weather-report.yaml`](../home-assistant/weather-report.yaml)
+   (English alias → id `script.weather_report`). If your entity has another id, change `weather_entity` at the top.
+3. **Expose** the script *Weather report* (Voice assistants → Expose). The weather entity itself need not be exposed.
+4. **Instructions** – paste the updated block from
+   [`claude-instructions-he.md`](../home-assistant/claude-instructions-he.md) into the Claude agent.
+5. Wait a few minutes or restart HA so the conversation picks up the new tool.
+
+Windows: `now` = the next 6 hours, `today` = until midnight, `tonight` = 18:00–06:00, `tomorrow` = 07:00–22:00.
+The clothing hint uses the **coldest feels-like** temperature in the window (Steadman apparent temperature –
+humidity and wind included), on an Israeli scale: ≥28 light clothes · 23 short sleeves · 19 short sleeves + a thin
+layer · 15 long sleeves / sweatshirt · 11 sweatshirt + jacket · 6 warm coat · below that coat, hat and scarf. It adds
+umbrella (rain ≥0.5 mm or ≥40 %), layers (feels-like range ≥7°), a windproof coat (wind ≥30 km/h) and hat +
+sunscreen (UV ≥6 around midday). Tune the numbers in the script to your taste.
+
+## 12. Test
 
 Settings → Voice assistants → `עוזר עברית` → ⋮ → **Debug** shows every run (transcript, tool calls, errors).
 Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) show exactly what a tool received.
 
 - "Okay Nabu, תדליק את המזגן" → "תוריד ל-22" → "מאוורר על גבוה" → "תכבה את המזגן"
 - "מה שיעורי הבית של <שם> מאתמול?" / "מה המערכת של <שם> ביום ראשון?"
+- Play a song near the stick → hold the front button ~1 s, or "Okay Nabu, איזה שיר מתנגן?"
+- "מה מזג האוויר?" / "מה ללבוש היום?" / "צריך מטרייה מחר?" / "יהיה קר הערב?"
 
 ---
 
@@ -162,5 +238,16 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 | `413 … tokens per minute (TPM): Limit 8000` (Groq) | Request bigger than the free tier allows – use Claude (§4) |
 | AC turns on in Auto / temperature "not supported in current mode" | Generic turn-on → `heat_cool`. Use the AC control tool, keep the AC entity un-exposed, set `ac_last_mode` to `cool` |
 | AC says it changed but nothing happens | IR remote: check the change works from the Switcher app first (remote profile / line of sight) |
+| Song: always "לא הצלחתי לזהות" | Look at *Last recognized song* → `audio_level_dbfs`: below about −45 the mic hears too little (raise *Mic analog gain*, bring the stick closer); near 0 it clips. Turn on *Save the last clip* in the integration options and listen to `/config/song_recognition_last.wav`. Raise the listen time |
+| Song: "שירות זיהוי השירים לא זמין" / `Shazam recognition failed` in the log | HA can't reach Shazam (internet) or Shazam changed its unofficial API – update `shazamio` (bump the version in `manifest.json`) |
+| Song: the stick answers with the normal assistant | The *Assistant* select wasn't switched: the pipeline name must be exactly `זיהוי שיר`, `assistant_select` must be the right entity, and "Allow the device to perform Home Assistant actions" must be on (§1.7) |
+| Song: the stick stays on the song pipeline | It switches back after each run and after reconnecting; if needed, set the stick's Assistant back to `עוזר עברית` by hand |
+| Song pipeline: `Anthropic API error … Invalid signature in thinking block` | The song pipeline uses a Claude agent – switch its conversation agent to **Song announcer** (§10.4) |
+| Stick speaks nothing, log `ESP_ERR_HTTP_CONNECT` on `Response URL: http://<old IP>:8123/…` | HA's IP changed. Settings → System → Network → Home Assistant URL → Local network = the new IP, then **restart HA**. Reserve the Pi's IP in the router |
+| Integration won't load: `Requirements for song_recognition not found` | HA couldn't install `shazamio` – check the log for the pip error; restart HA once more after a network hiccup |
 | Tuya smart lock unavailable | HA's Tuya integration doesn't support locks – see community "Tuya Lock Bridge" / "Tuya-BLE" (HACS) |
 | Spoken reply is the whole English error | Flash the latest firmware and enable "Allow the device to perform Home Assistant actions" (§1.7) |
+| Weather: "משהו השתבש" / tool returns `Weather entity … is not available` | Wrong entity id – set `weather_entity` in the script to your `weather.…` entity (Settings → Entities) |
+| Weather: Claude answers from its own knowledge / says it has no weather | Script not exposed, or the old tool list is cached – expose *Weather report*, wait a few minutes or restart HA, re-paste the instructions |
+| Weather: only daily numbers, no hours | Your weather provider has no hourly forecast – the script falls back to the daily forecast automatically |
+| Stick reboots on long spoken replies (weather, a joke…), log `CRASH DETECTED … Abort` with `multi_heap` / `tlsf` asserts (`wifi_malloc`, `lwip mem_free`) | HA streams long LLM replies to the stick while still generating them, and that streaming path corrupted the heap (short replies and `tts.speak` were fine). The patched `voice_assistant` in `esphome/components` waits for the finished file – copy it to `/config/esphome/components/voice_assistant` and flash (§1.4) |

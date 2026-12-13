@@ -1,0 +1,28 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Song Recognition is already set up."
+    },
+    "step": {
+      "user": {
+        "title": "Song Recognition (Shazam)",
+        "description": "Adds a speech-to-text engine that identifies the song that is playing. Use it in its own voice assistant (pipeline). No account or API key is needed.",
+        "data": {
+          "listen_seconds": "Listen time",
+          "save_last_clip": "Save the last clip to /config/song_recognition_last.wav (for debugging)"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Song Recognition (Shazam)",
+        "data": {
+          "listen_seconds": "Listen time",
+          "save_last_clip": "Save the last clip to /config/song_recognition_last.wav (for debugging)"
+        }
+      }
+    }
+  }
+}

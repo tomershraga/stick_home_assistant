@@ -1,7 +1,7 @@
 # Stick Voice – a Hebrew voice assistant on an M5StickS3 for Home Assistant
 
 Say **"Okay Nabu… תדליק את המזגן על 22"** to a tiny M5StickS3 and Home Assistant does it and answers in Hebrew –
-or ask about the kids' homework and timetable from Mashov.
+or ask about the kids' homework and timetable from Mashov – ask what the weather is and what to wear – or hold the button while music plays to find out which song it is.
 
 - **On the stick (ESPHome):** on-device wake word, push-to-talk, animated face per state, Wi-Fi and battery
   indicators, media-player playback, short Hebrew message instead of technical errors.
@@ -20,6 +20,10 @@ or ask about the kids' homework and timetable from Mashov.
 | [`home-assistant/claude-instructions-he.md`](home-assistant/claude-instructions-he.md) | Hebrew instructions for the Claude agent |
 | [`home-assistant/ac-control.yaml`](home-assistant/ac-control.yaml) | AC control tool + "remember last mode" automation |
 | [`home-assistant/read-details.yaml`](home-assistant/read-details.yaml) | Read details tool (attributes of labelled entities, Mashov timetable summary) |
+| [`custom_components/song_recognition`](custom_components/song_recognition) | HA integration: Shazam song recognition as a speech-to-text engine + *Last recognized song* sensor |
+| [`home-assistant/recognize-song.yaml`](home-assistant/recognize-song.yaml) | Recognize song voice tool (starts the stick's song mode) |
+| [`home-assistant/weather-report.yaml`](home-assistant/weather-report.yaml) | Weather report voice tool – weather now / today / tonight / tomorrow + what to wear |
+| [`home-assistant/song-announcer-instructions-he.md`](home-assistant/song-announcer-instructions-he.md) | Instructions for the song pipeline's Claude agent |
 | `home-assistant/archive/` | Earlier AC approaches (fixed sentences / fixed settings), kept for reference |
 
 ## Hardware notes (M5StickS3)

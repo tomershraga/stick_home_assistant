@@ -7,6 +7,11 @@
 #  Hebrew text-to-speech) is configured in Home Assistant, so adding new
 #  devices or commands never requires reflashing the stick.
 #
+#  Song recognition: hold the front button (~1 s) or ask "איזה שיר מתנגן?".
+#  The stick switches its Assistant to the "זיהוי שיר" pipeline (whose
+#  speech-to-text is the Song Recognition (Shazam) integration), listens to
+#  the music, shows title + artist on the screen and switches back.
+#
 #  Hardware facts (from M5Stack docs + M5Unified/M5GFX sources):
 #    ES8311 codec  I2C 0x18 on SDA=G47 / SCL=G48
 #                  MCLK=G18 BCLK=G17 LRCK=G15
@@ -30,6 +35,12 @@ substitutions:
   tts_entity: tts.google_translate_iw_com
   speaker_entity: media_player.stick_voice_stick_speaker
   error_message: "משהו השתבש ולא הצלחתי לבצע את הפקודה. אפשר לראות את השגיאה בלוגים."
+  # Song recognition: the stick's "Assistant" select in HA and the two pipeline names
+  assistant_select: select.stick_voice_assistant
+  main_pipeline: "עוזר עברית"
+  song_pipeline: "זיהוי שיר"
+  # How long the song title stays on the screen
+  song_card_ms: "30000"
 
 esphome:
   name: ${name}
@@ -80,6 +91,22 @@ esphome:
         - script.execute: apply_mic_gain
         - script.execute: draw_display
 
+# ---------------------------------------------------------------------
+#  Patched voice_assistant (copy of ESPHome 2026.11.3's, one change):
+#  never start playing a reply while HA is still generating it. Long
+#  replies streamed LLM -> TTS -> stick corrupted the heap and rebooted the
+#  stick; now the finished file is played (like tts.speak).
+#  Copy the folder esphome/components/voice_assistant from the repo to
+#  /config/esphome/components/voice_assistant on Home Assistant.
+#  When you upgrade ESPHome, re-copy voice_assistant from the new release and
+#  re-apply the kStreamTtsEarly patch (or delete this block to test stock).
+# ---------------------------------------------------------------------
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [voice_assistant]
+
 esp32:
   board: esp32-s3-devkitc-1
   flash_size: 8MB
@@ -89,10 +116,22 @@ esp32:
     sdkconfig_options:
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
       CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+      # Keep the small internal RAM free: Wi-Fi/TCP buffers and TLS go to the 8 MB PSRAM.
+      # Without this, a long reply (bigger audio file) over weak Wi-Fi ran the internal
+      # heap out and crashed in wifi_malloc (Abort in tlsf_malloc).
+      CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP: "y"
+      CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC: "y"
+      # Any allocation bigger than 4 KB goes to PSRAM (default 16 KB)
+      CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL: "4096"
+      CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL: "49152"
 
 psram:
   mode: octal
   speed: 80MHz
+
+# Heap diagnostics (sensors "Heap free" / "Heap max block" below)
+debug:
+  update_interval: 5s
 
 logger:
   level: DEBUG
@@ -100,9 +139,21 @@ logger:
 api:
   encryption:
     key: !secret api_encryption_key
+  # Called by the HA script "Recognize song" (esphome.m5stick_s3_voice_recognize_song)
+  actions:
+    - action: recognize_song
+      then:
+        - script.execute: song_request
   on_client_connected:
     - lambda: id(ha_connected) = true;
     - script.execute: draw_display
+    # Lost the connection in the middle of a song run? Put the main pipeline back.
+    - if:
+        condition:
+          lambda: return id(song_restore_needed);
+        then:
+          - delay: 2s
+          - script.execute: song_restore
     - if:
         condition:
           switch.is_off: mute
@@ -269,6 +320,8 @@ micro_wake_word:
     - model: ${wake_word_1}
     - model: ${wake_word_2}
   on_wake_word_detected:
+    - script.execute: normal_prep
+    - script.wait: normal_prep
     - voice_assistant.start:
         wake_word: !lambda return wake_word;
 
@@ -290,6 +343,33 @@ voice_assistant:
   on_stt_vad_end:
     - lambda: id(va_phase) = 2;
     - script.execute: draw_display
+  on_stt_end:
+    # In song mode the "transcript" is "שיר: <title> | אמן: <artist>" (or "שיר: לא זוהה")
+    - if:
+        condition:
+          lambda: return id(song_mode);
+        then:
+          - lambda: |-
+              auto trim = [](std::string v) {
+                const char *ws = " \t\r\n";
+                size_t a = v.find_first_not_of(ws), b = v.find_last_not_of(ws);
+                return a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
+              };
+              const std::string pre = "שיר:", sep = " | אמן: ";
+              std::string s = x;
+              id(song_title) = "";
+              id(song_artist) = "";
+              size_t p = s.find(pre);
+              size_t q = s.find(sep);
+              if (p != std::string::npos && q != std::string::npos && q > p) {
+                id(song_title) = trim(s.substr(p + pre.size(), q - p - pre.size()));
+                id(song_artist) = trim(s.substr(q + sep.size()));
+                ESP_LOGI("song", "Title: %s / Artist: %s", id(song_title).c_str(), id(song_artist).c_str());
+              } else {
+                ESP_LOGI("song", "Not recognised: %s", s.c_str());
+              }
+              id(va_phase) = 2;
+          - script.execute: draw_display
   on_tts_start:
     # x = the reply text. Replies that are technical errors from HA/the AI
     # service (e.g. "Generic error talking to API: …") are not read out;
@@ -297,10 +377,11 @@ voice_assistant:
     - lambda: |-
         std::string t = x;
         std::transform(t.begin(), t.end(), t.begin(), ::tolower);
-        bool err = t.find("error") != std::string::npos
+        bool song_ok = id(song_mode) && !id(song_title).empty();
+        bool err = !song_ok && (t.find("error") != std::string::npos
                 || t.find("sorry, i had a problem") != std::string::npos
                 || t.find("unexpected") != std::string::npos
-                || t.find("traceback") != std::string::npos;
+                || t.find("traceback") != std::string::npos);
         id(reply_is_error) = err;
         id(va_phase) = err ? 4 : 3;
         if (err) ESP_LOGW("reply", "Suppressing technical error reply: %s", x.c_str());
@@ -318,21 +399,83 @@ voice_assistant:
           lambda: return id(va_phase) == 4;
         then:
           - delay: 3s
+    - if:
+        condition:
+          lambda: return id(song_mode);
+        then:
+          - lambda: |-
+              id(song_mode) = false;
+              if (!id(song_title).empty()) id(song_show_until) = millis() + ${song_card_ms};
+          - script.execute: song_restore
     - lambda: id(va_phase) = 0;
     - script.execute: draw_display
     - if:
         condition:
-          and:
-            - switch.is_off: mute
-            - lambda: return id(ha_connected);
+          lambda: return id(song_pending);
         then:
-          - micro_wake_word.start:
+          # Asked by voice ("איזה שיר מתנגן?"): start listening now that the reply was spoken
+          - delay: 300ms
+          - script.execute: song_start
+        else:
+          - if:
+              condition:
+                and:
+                  - switch.is_off: mute
+                  - lambda: return id(ha_connected);
+              then:
+                - micro_wake_word.start:
   on_error:
     - lambda: id(va_phase) = 4;
     - script.execute: draw_display
+    - if:
+        condition:
+          lambda: return id(song_mode);
+        then:
+          - lambda: id(song_mode) = false;
+          - script.execute: song_restore
     - delay: 3s
     - lambda: id(va_phase) = 0;
     - script.execute: draw_display
+
+# ---------------------------------------------------------------------
+#  Song mode self-check: if the song run is over (assistant idle, nothing
+#  playing) but the end-of-run handler didn't clean up, do it here – so the
+#  title card times out and the wake word comes back.
+# ---------------------------------------------------------------------
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (!id(song_mode)) { id(song_idle_s) = 0; return false; }
+              bool busy = id(va).is_running()
+                  || id(stick_player).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
+              id(song_idle_s) = busy ? 0 : id(song_idle_s) + 1;
+              return id(song_idle_s) >= 3 && (millis() - id(song_started_ms)) > 6000;
+          then:
+            - logger.log:
+                level: WARN
+                tag: song
+                format: "Song run finished without end handling - cleaning up"
+            - lambda: |-
+                id(song_mode) = false;
+                id(song_idle_s) = 0;
+                if (!id(song_title).empty()) id(song_show_until) = millis() + ${song_card_ms};
+                id(va_phase) = 0;
+            - script.execute: song_restore
+            - script.execute: draw_display
+            - if:
+                condition:
+                  and:
+                    - switch.is_off: mute
+                    - lambda: return id(ha_connected);
+                    - not:
+                        voice_assistant.is_running:
+                    - not:
+                        micro_wake_word.is_running:
+                then:
+                  - micro_wake_word.start:
 
 # ---------------------------------------------------------------------
 #  Switches / controls exposed to Home Assistant
@@ -377,7 +520,7 @@ binary_sensor:
     name: Charging
     device_class: battery_charging
 
-  # Front button: push-to-talk (press to start, press again to stop)
+  # Front button: short press = push-to-talk, hold ~1 s = recognise song
   - platform: gpio
     id: key1
     name: Button A
@@ -387,15 +530,33 @@ binary_sensor:
       mode: INPUT_PULLUP
     filters:
       - delayed_on: 20ms
-    on_click:
-      - if:
-          condition:
-            voice_assistant.is_running:
-          then:
-            - voice_assistant.stop:
-          else:
-            - micro_wake_word.stop:
-            - voice_assistant.start:
+    on_multi_click:
+      # Hold ~1 s: recognise the song that is playing (or stop a running session)
+      - timing:
+          - ON for at least 900ms
+        then:
+          - if:
+              condition:
+                voice_assistant.is_running:
+              then:
+                - voice_assistant.stop:
+              else:
+                - script.execute: song_request
+      # Short press: push-to-talk (press to start, press again to stop)
+      - timing:
+          - ON for at most 800ms
+          - OFF for at least 50ms
+        then:
+          - if:
+              condition:
+                voice_assistant.is_running:
+              then:
+                - voice_assistant.stop:
+              else:
+                - micro_wake_word.stop:
+                - script.execute: normal_prep
+                - script.wait: normal_prep
+                - voice_assistant.start:
 
   # Side button: toggle wake-word mute
   - platform: gpio
@@ -423,6 +584,30 @@ globals:
   - id: ha_connected
     type: bool
     initial_value: "false"
+  # Song recognition
+  - id: song_mode          # the current pipeline run is a song run
+    type: bool
+    initial_value: "false"
+  - id: song_pending       # start a song run when the current run ends
+    type: bool
+    initial_value: "false"
+  - id: song_restore_needed  # HA's Assistant select still points at the song pipeline
+    type: bool
+    restore_value: true
+    initial_value: "false"
+  - id: song_title
+    type: std::string
+  - id: song_artist
+    type: std::string
+  - id: song_show_until    # millis() until which the song card is shown
+    type: uint32_t
+    initial_value: "0"
+  - id: song_started_ms    # millis() when the current song run started
+    type: uint32_t
+    initial_value: "0"
+  - id: song_idle_s        # seconds the song run has looked finished
+    type: int
+    initial_value: "0"
 
 output:
   - platform: ledc
@@ -448,6 +633,19 @@ font:
   - file: "gfonts://Roboto@500"
     id: font_tiny
     size: 12
+  # Song card: Latin + Hebrew glyphs
+  - file: "gfonts://Rubik@500"
+    id: font_song_title
+    size: 22
+    glyphsets: [GF_Latin_Core]
+    glyphs: &hebrew_glyphs ["אבגדהוזחטיכךלמםנןסעפףצץקרשת׳״־"]
+    ignore_missing_glyphs: true
+  - file: "gfonts://Rubik@400"
+    id: font_song_artist
+    size: 16
+    glyphsets: [GF_Latin_Core]
+    glyphs: *hebrew_glyphs
+    ignore_missing_glyphs: true
 
 display:
   - platform: mipi_spi
@@ -486,6 +684,15 @@ display:
         case 5:  acc = Color(130, 130, 140); label = "Muted";     break;
         case 6:  acc = Color(255, 70, 70);   label = "Offline";   break;
         default: acc = Color(0, 210, 220);   label = "Ready";     break;
+      }
+      // Song recognition: live run, or the result card after it
+      const bool song_live = id(song_mode) && st >= 1 && st <= 3;
+      const bool song_card = st == 0 && !id(song_title).empty()
+                             && (int32_t) (id(song_show_until) - t) > 0;
+      const bool song_has_result = song_live && st >= 2 && !id(song_title).empty();
+      if (song_live || song_card) {
+        acc = Color(190, 110, 255);
+        label = (song_live && st == 1) ? "Listening to the song" : "Song";
       }
       it.fill(black);
 
@@ -544,7 +751,98 @@ display:
       // ---------- face ----------
       const int cx = W / 2, cy = 78, ex = 38;
       const float tt = t / 1000.0f;
-      switch (st) {
+
+      // ---------- song: helpers ----------
+      auto note = [&](int x, int y, Color c) {   // eighth note, head at (x, y)
+        it.filled_circle(x, y, 6, c);
+        it.filled_rectangle(x + 4, y - 26, 3, 26, c);
+        thick(x + 6, y - 26, x + 15, y - 17, c);
+      };
+      // UTF-8 -> code points
+      auto cps = [](const std::string &s) {
+        std::vector<std::string> v;
+        for (size_t i = 0; i < s.size();) {
+          unsigned char c = s[i];
+          size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+          v.push_back(s.substr(i, n));
+          i += n;
+        }
+        return v;
+      };
+      // The display draws left-to-right: put Hebrew in visual order
+      // (Hebrew runs reversed, English words and numbers kept as they are).
+      auto visual = [&](const std::string &s) -> std::string {
+        auto v = cps(s);
+        const size_t n = v.size();
+        std::vector<int> d(n, 0);  // 1 = LTR, 2 = RTL, 0 = neutral
+        bool any_rtl = false;
+        for (size_t i = 0; i < n; i++) {
+          unsigned char u = v[i][0];
+          bool heb = v[i].size() == 2 && (u == 0xD7 || (u == 0xD6 && (unsigned char) v[i][1] >= 0x90));
+          if (heb) { d[i] = 2; any_rtl = true; }
+          else if (v[i].size() > 1 || isalnum(u)) d[i] = 1;
+        }
+        if (!any_rtl) return s;
+        for (size_t i = 0; i < n; i++) {
+          if (d[i] != 0) continue;
+          int prev = 2, next = 2;
+          for (size_t j = i; j > 0; j--) if (d[j - 1]) { prev = d[j - 1]; break; }
+          for (size_t j = i + 1; j < n; j++) if (d[j]) { next = d[j]; break; }
+          d[i] = (prev == 1 && next == 1) ? 1 : 2;
+        }
+        std::string out;
+        size_t i = n;
+        while (i > 0) {
+          size_t end = i, start = i - 1;
+          int type = d[start];
+          while (start > 0 && d[start - 1] == type) start--;
+          if (type == 1) for (size_t k = start; k < end; k++) out += v[k];
+          else for (size_t k = end; k > start; k--) out += v[k - 1];
+          i = start;
+        }
+        return out;
+      };
+      // Shorten (logical order) until it fits
+      auto fit = [&](const std::string &s, font::Font *f, int maxw) -> std::string {
+        int x1, y1, w, h;
+        it.get_text_bounds(0, 0, s.c_str(), f, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+        if (w <= maxw) return s;
+        auto v = cps(s);
+        while (!v.empty()) {
+          v.pop_back();
+          std::string cut;
+          for (auto &c : v) cut += c;
+          cut += "..";
+          it.get_text_bounds(0, 0, cut.c_str(), f, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+          if (w <= maxw) return cut;
+        }
+        return std::string("..");
+      };
+
+      if (song_live && !song_has_result) {
+        // LISTENING TO MUSIC: dancing equalizer + bouncing notes
+        for (int k = 0; k < 15; k++) {
+          int h = 5 + (int) (fabsf(sinf(tt * (5.0f + k % 4) + k * 0.9f)) * 34.0f);
+          it.filled_rectangle(22 + k * 13, 124 - h, 8, h, acc);
+        }
+        int b = (int) (sinf(tt * 4.0f) * 5.0f);
+        note(cx - 46, 62 + b, white);
+        note(cx + 34, 58 - b, white);
+        int n = (t / 400) % 4;
+        for (int k = 0; k < n; k++) it.filled_circle(cx - 12 + k * 12, 70, 3, acc);
+      } else if (song_live || song_card) {
+        // SONG CARD: title + artist
+        std::string title = visual(fit(id(song_title), id(font_song_title), W - 16));
+        std::string artist = visual(fit(id(song_artist), id(font_song_artist), W - 16));
+        it.print(cx, 52, id(font_song_title), white, TextAlign::CENTER, title.c_str());
+        it.print(cx, 84, id(font_song_artist), acc, TextAlign::CENTER, artist.c_str());
+        for (int k = 0; k < 9; k++) {
+          int h = 3 + (int) (fabsf(sinf(tt * 3.0f + k * 1.1f)) * 10.0f);
+          it.filled_rectangle(cx - 40 + k * 9, 128 - h, 5, h, acc);
+        }
+        note(14, 126, dim);
+        note(W - 30, 126, dim);
+      } else switch (st) {
         case 1: {  // LISTENING: wide open eyes, small "o" mouth, sound waves both sides
           for (int s = -1; s <= 1; s += 2) {
             it.filled_circle(cx + s * ex, cy - 10, 18, acc);
@@ -651,6 +949,13 @@ number:
       - script.execute: apply_mic_gain
 
 sensor:
+  - platform: debug
+    free:
+      name: Heap free (internal)
+      entity_category: diagnostic
+    block:
+      name: Heap max block (internal)
+      entity_category: diagnostic
   - platform: wifi_signal
     id: wifi_rssi
     name: WiFi signal
@@ -715,3 +1020,110 @@ script:
     mode: restart
     then:
       - component.update: lcd
+
+  # ---- Song recognition ----
+  - id: song_request
+    mode: single
+    then:
+      - if:
+          condition:
+            voice_assistant.is_running:
+          then:
+            # Asked by voice: wait for the current reply to finish (see on_end)
+            - lambda: id(song_pending) = true;
+          else:
+            - script.execute: song_start
+
+  - id: song_start
+    mode: single
+    then:
+      - lambda: |-
+          id(song_pending) = false;
+          id(song_title) = "";
+          id(song_artist) = "";
+          id(song_show_until) = 0;
+      - micro_wake_word.stop:
+      # mic and speaker share the I2S bus
+      - wait_until:
+          condition:
+            not:
+              media_player.is_announcing: stick_player
+          timeout: 15s
+      - lambda: |-
+          id(song_mode) = true;
+          id(song_restore_needed) = true;
+          id(song_started_ms) = millis();
+          id(song_idle_s) = 0;
+          id(va_phase) = 1;
+      - script.execute: draw_display
+      - homeassistant.action:
+          action: select.select_option
+          data:
+            entity_id: ${assistant_select}
+            option: ${song_pipeline}
+      - delay: 700ms
+      # Music never "stops talking": no silence detection, HA's song engine
+      # stops by itself after its listen time.
+      - voice_assistant.start:
+          silence_detection: false
+      - script.execute: song_watchdog
+
+  # Safety net: a song run that hasn't finished after 45 s is stopped, and the
+  # main pipeline is put back, so normal commands always keep working.
+  - id: song_watchdog
+    mode: restart
+    then:
+      - delay: 45s
+      - if:
+          condition:
+            lambda: return id(song_mode);
+          then:
+            - logger.log:
+                level: WARN
+                tag: song
+                format: "Song run did not finish in 45 s - stopping and restoring the main pipeline"
+            - voice_assistant.stop:
+            - lambda: |-
+                id(song_mode) = false;
+                id(song_pending) = false;
+                id(va_phase) = 4;
+            - script.execute: song_restore
+            - script.execute: draw_display
+            - delay: 3s
+            - lambda: id(va_phase) = 0;
+            - script.execute: draw_display
+            - if:
+                condition:
+                  and:
+                    - switch.is_off: mute
+                    - lambda: return id(ha_connected);
+                    - not:
+                        voice_assistant.is_running:
+                then:
+                  - micro_wake_word.start:
+
+  # Before every normal (non-song) run: leave song mode and make sure HA's
+  # Assistant select points at the main pipeline again.
+  - id: normal_prep
+    mode: single
+    then:
+      - lambda: |-
+          id(song_mode) = false;
+          id(song_pending) = false;
+          id(song_show_until) = 0;
+      - if:
+          condition:
+            lambda: return id(song_restore_needed);
+          then:
+            - script.execute: song_restore
+            - delay: 700ms
+
+  - id: song_restore
+    mode: queued
+    then:
+      - homeassistant.action:
+          action: select.select_option
+          data:
+            entity_id: ${assistant_select}
+            option: ${main_pipeline}
+      - lambda: id(song_restore_needed) = false;

@@ -1,0 +1,18 @@
+{
+  "domain": "song_recognition",
+  "name": "Song Recognition (Shazam)",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [
+    "conversation",
+    "stt"
+  ],
+  "documentation": "https://github.com/tomershraga/stick_home_assistant",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": [
+    "shazamio>=0.8.1"
+  ],
+  "single_config_entry": true,
+  "version": "1.2.0"
+}
