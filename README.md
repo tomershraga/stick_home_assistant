@@ -23,6 +23,7 @@ or ask about the kids' homework and timetable from Mashov – ask what the weath
 | [`custom_components/song_recognition`](custom_components/song_recognition) | HA integration: Shazam song recognition as a speech-to-text engine + *Last recognized song* sensor |
 | [`home-assistant/recognize-song.yaml`](home-assistant/recognize-song.yaml) | Recognize song voice tool (starts the stick's song mode) |
 | [`home-assistant/weather-report.yaml`](home-assistant/weather-report.yaml) | Weather report voice tool – weather now / today / tonight / tomorrow + what to wear, at home or in any named place |
+| [`home-assistant/play-music.yaml`](home-assistant/play-music.yaml) | Play music voice tool – Apple Music on the Sonos through Music Assistant |
 | [`home-assistant/weather-rest-commands.yaml`](home-assistant/weather-rest-commands.yaml) | Open-Meteo REST commands (geocoding + forecast) for weather in other places |
 | [`home-assistant/www/stick-chat-card.js`](home-assistant/www/stick-chat-card.js) | Chat app: type commands to the stick's assistant and read the answers |
 | [`home-assistant/stick-chat-dashboard.yaml`](home-assistant/stick-chat-dashboard.yaml) | Full-page dashboard for the chat app |

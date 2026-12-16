@@ -11,7 +11,7 @@ Hebrew text-to-speech. New devices need **no code** – expose them in HA and gi
  Home Assistant – Assist pipeline "עוזר עברית"
    1. Speech-to-text ...... Whisper (Groq, language he)
    2. Conversation agent .. Claude Haiku 5.5 (Anthropic) + Device control
-        • tools: every exposed device, "AC control", "Read details", "Recognize song", "Weather report"
+        • tools: every exposed device, "AC control", "Read details", "Recognize song", "Weather report", "Play music"
    3. Text-to-speech ...... Google Translate (language iw = Hebrew)
      │ reply (FLAC file)
      ▼
@@ -238,7 +238,20 @@ same pipeline the stick uses, just after speech-to-text – same Claude agent, s
 - *"איזה שיר מתנגן?"* starts the stick's song mode; the result appears in the chat too.
 - History is kept in the browser only (last 100 messages). Voice conversations are not shown here.
 
-## 13. Test
+## 13. Playing music – Apple Music on the Sonos
+
+*"תשמיע שיר של עידן רייכל"*, *"תעצור את המוזיקה"*, *"שיר הבא"*, *"תנמיך ל-20"*. Claude calls `play_music`;
+Music Assistant finds the music in Apple Music and plays it on the living-room Sonos.
+
+1. Install **Music Assistant**, add Apple Music in it, and add its integration in HA.
+2. Create the script from [`home-assistant/play-music.yaml`](../home-assistant/play-music.yaml) and expose it.
+   It finds the Music Assistant living-room player by itself; `player_override` picks another.
+3. Un-expose the *Living Room* media players, so the AI uses only this tool.
+4. Paste the updated instructions into the Claude agent. Wait a few minutes or restart HA.
+
+Apple's sign-in expires after 180 days – authenticate again in Music Assistant.
+
+## 14. Test
 
 Settings → Voice assistants → `עוזר עברית` → ⋮ → **Debug** shows every run (transcript, tool calls, errors).
 Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) show exactly what a tool received.

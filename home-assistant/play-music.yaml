@@ -1,0 +1,118 @@
+# =====================================================================
+#  "Play music" – voice / chat tool for the AI (Music Assistant)
+#
+#  "תשמיע שיר של עידן רייכל", "שים את האלבום Abbey Road", "תעצור את המוזיקה",
+#  "שיר הבא", "תנמיך ל-20". Claude calls this script; Music Assistant searches
+#  Apple Music and plays the first match on the living-room Sonos.
+#
+#  Setup:
+#   1. The Music Assistant integration must be in Settings → Devices & services.
+#   2. Scripts → + Create script → ⋮ → Edit in YAML → paste the block below →
+#      Save. The English alias makes the id script.play_music.
+#   3. Voice assistants → Expose → expose the script "Play music", and
+#      un-expose the Sonos / Music Assistant "Living Room" players, so the AI
+#      uses only this tool.
+#   4. Update the agent's Instructions from claude-instructions-he.md.
+#
+#  The player is found automatically: the Music Assistant player with
+#  "living_room" in its id. To choose another one, write its entity id in
+#  `player_override`. (Not media_player.living_room if that's the plain Sonos
+#  integration – it can't search Apple Music.)
+# =====================================================================
+alias: Play music
+description: >-
+  Plays and controls music on the living-room speaker (Sonos, Apple Music).
+  Use it for EVERY music request: play a song / artist / album / playlist,
+  pause, resume, next, previous, volume. Always pass all FOUR text fields.
+  "command" = "play", "pause", "resume", "next", "previous", "volume_up",
+  "volume_down" or "volume 30" (0-100). Only for "play": "query" = the name of
+  the song, artist, album or playlist; "media_type" = "track", "artist",
+  "album" or "playlist"; "artist" = the performer of a track or album if known.
+  Send "" in every field that is not needed.
+icon: mdi:music
+mode: queued
+fields:
+  command:
+    name: Command
+    description: '"play", "pause", "resume", "next", "previous", "volume_up", "volume_down" or "volume 30"'
+    required: true
+    selector:
+      text: {}
+  query:
+    name: Query
+    description: 'Name to play, e.g. "Yellow" or "עידן רייכל". "" when command is not play'
+    required: true
+    selector:
+      text: {}
+  media_type:
+    name: Media type
+    description: '"track", "artist", "album", "playlist", or "" if unsure'
+    required: true
+    selector:
+      text: {}
+  artist:
+    name: Artist
+    description: 'Performer of the track / album, or ""'
+    required: true
+    selector:
+      text: {}
+sequence:
+  - variables:
+      player_override: ""          # ← optional, e.g. media_player.living_room_2
+      player: >-
+        {%- set all = integration_entities('music_assistant') | select('search', '^media_player') | reject('is_state', 'unavailable') | sort | list -%}
+        {%- set living = all | select('search', 'living_room') | list -%}
+        {{ player_override or (living | first | default('')) or (all[0] if all | count == 1 else '') }}
+      cmd: "{{ command | default('play', true) | string | lower | trim }}"
+      volume: "{{ cmd | regex_findall('[0-9]+') | first | default(-1) | int }}"
+      play_data: >-
+        {%- set d = {'media_id': query | default('', true) | string | trim, 'enqueue': 'replace'} -%}
+        {%- set t = media_type | default('', true) | string | lower | trim -%}
+        {%- set a = artist | default('', true) | string | trim -%}
+        {%- if t in ['track', 'artist', 'album', 'playlist'] -%}{%- set d = dict(d, media_type=t) -%}{%- endif -%}
+        {%- if a and t in ['track', 'album'] -%}{%- set d = dict(d, artist=a) -%}{%- endif -%}
+        {{ d }}
+  - if:
+      - condition: template
+        value_template: "{{ player == '' }}"
+    then:
+      - stop: "No Music Assistant living-room player found - set player_override in the script"
+        error: true
+  - choose:
+      - conditions: "{{ cmd.startswith('volume') and volume >= 0 }}"
+        sequence:
+          - action: media_player.volume_set
+            target: {entity_id: "{{ player }}"}
+            data: {volume_level: "{{ [volume, 100] | min / 100 }}"}
+      - conditions: "{{ cmd == 'volume_up' }}"
+        sequence:
+          - action: media_player.volume_up
+            target: {entity_id: "{{ player }}"}
+      - conditions: "{{ cmd == 'volume_down' }}"
+        sequence:
+          - action: media_player.volume_down
+            target: {entity_id: "{{ player }}"}
+      - conditions: "{{ cmd in ['pause', 'stop'] }}"
+        sequence:
+          - action: media_player.media_pause
+            target: {entity_id: "{{ player }}"}
+      - conditions: "{{ cmd == 'resume' or (cmd == 'play' and play_data.media_id == '') }}"
+        sequence:
+          - action: media_player.media_play
+            target: {entity_id: "{{ player }}"}
+      - conditions: "{{ cmd == 'next' }}"
+        sequence:
+          - action: media_player.media_next_track
+            target: {entity_id: "{{ player }}"}
+      - conditions: "{{ cmd == 'previous' }}"
+        sequence:
+          - action: media_player.media_previous_track
+            target: {entity_id: "{{ player }}"}
+      - conditions: "{{ cmd == 'play' }}"
+        sequence:
+          - action: music_assistant.play_media
+            target: {entity_id: "{{ player }}"}
+            data: "{{ play_data }}"
+    default:
+      - stop: "Unknown command"
+        error: true
