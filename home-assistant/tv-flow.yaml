@@ -1,0 +1,119 @@
+# =====================================================================
+#  "TV flow" – the background half of TV control (see tv-control.yaml)
+#
+#  TV on → Mi Box input → wake the box → open the app → type the channel.
+#  Every step is skipped when it's already done, so with StingTV on screen a
+#  channel change takes about a second.
+#
+#  Setup: Scripts → + Create script → ⋮ → Edit in YAML → paste → Save.
+#  The id must be script.tv_flow. Do NOT expose it to the voice assistant.
+#
+#  When a step fails: this script → ⋮ → Traces shows where it stopped.
+# =====================================================================
+alias: TV flow
+description: Background part of TV control. Do not expose to the voice assistant.
+icon: mdi:television-guide
+mode: restart                     # a new request replaces one still running
+fields:
+  request:
+    name: Request
+    description: '"channel 12", "channel_up", "channel_down", "app sting", "app youtube", "app netflix"'
+    required: true
+    selector:
+      text: {}
+sequence:
+  - variables:
+      # ---------------- settings ----------------
+      tv_override: ""             # same as in tv-control.yaml
+      box_override: ""
+      adb_override: ""            # the Mi Box's media player from "Android Debug Bridge"
+      hdmi_source: ""             # the Mi Box's input as named in the LG's source list,
+                                  # e.g. "HDMI 1". "" = look for "Mi Box" / "Xiaomi" / "Android"
+      app_load_seconds: 12        # from opening StingTV until it accepts a channel number
+      keys_before_number: []      # if StingTV opens on a menu that ignores digits, the keys
+                                  # that get from it to live TV, e.g. [DPAD_CENTER]
+      keys_after_number: []       # if the number must be confirmed: [DPAD_CENTER]
+      apps:
+        sting: {match: sting, launch: il.co.stingtv.atv}
+        youtube: {match: youtube, launch: "https://www.youtube.com"}
+        netflix: {match: netflix, launch: "https://www.netflix.com/title"}
+      # ------------------------------------------
+      tv: "{{ tv_override or (integration_entities('webostv') | select('search', '^media_player') | sort | first | default('')) }}"
+      box: "{{ box_override or (integration_entities('androidtv_remote') | select('search', '^remote') | sort | first | default('')) }}"
+      adb: "{{ adb_override or (integration_entities('androidtv') | select('search', '^media_player') | sort | first | default('')) }}"
+      req: "{{ request | string | lower | trim }}"
+      app: "{{ apps[req[4:] | trim] if req.startswith('app ') else apps.sting }}"
+      digits: "{{ (req | regex_findall('[0-9]+') | first | default('')) | list if req.startswith('channel ') else [] }}"
+  # 1. TV on (an LG that is off is woken by the Wake-on-LAN automation)
+  - if: "{{ states(tv) in ['off', 'unavailable', 'unknown'] }}"
+    then:
+      - action: media_player.turn_on
+        target: {entity_id: "{{ tv }}"}
+      - wait_template: "{{ states(tv) not in ['off', 'unavailable', 'unknown'] }}"
+        timeout: {seconds: 40}
+        continue_on_timeout: false
+      - delay: {seconds: 3}
+  # 2. Wake the Mi Box
+  - wait_template: "{{ states(box) not in ['unavailable', 'unknown'] }}"
+    timeout: {seconds: 30}
+    continue_on_timeout: false
+  - if: "{{ is_state(box, 'off') }}"
+    then:
+      - action: remote.turn_on
+        target: {entity_id: "{{ box }}"}
+      - wait_template: "{{ is_state(box, 'on') }}"
+        timeout: {seconds: 15}
+        continue_on_timeout: false
+      - delay: {seconds: 3}
+  # 3. Switch the TV to the Mi Box (if no input matches, HDMI-CEC has to do it)
+  - variables:
+      wanted_source: >-
+        {{ hdmi_source or (state_attr(tv, 'source_list') or []) | select('search', 'mi ?box|xiaomi|android', true) | first | default('') }}
+  - if: "{{ wanted_source != '' and state_attr(tv, 'source') != wanted_source }}"
+    then:
+      - action: media_player.select_source
+        target: {entity_id: "{{ tv }}"}
+        data: {source: "{{ wanted_source }}"}
+      - delay: {seconds: 2}
+  # 4. Open the app
+  - variables:
+      was_open: "{{ app.match in (state_attr(box, 'current_activity') or '') | lower }}"
+  - if: "{{ not was_open }}"
+    then:
+      # A package name (StingTV) goes through ADB: Android TV Remote can't launch
+      # those since a Google Play Store change. Links go through the remote.
+      - if: "{{ adb != '' and '://' not in app.launch }}"
+        then:
+          - wait_template: "{{ states(adb) not in ['off', 'unavailable', 'unknown'] }}"
+            timeout: {seconds: 30}
+            continue_on_timeout: false
+          - action: media_player.select_source
+            target: {entity_id: "{{ adb }}"}
+            data: {source: "{{ app.launch }}"}
+        else:
+          - action: remote.turn_on
+            target: {entity_id: "{{ box }}"}
+            data: {activity: "{{ app.launch }}"}
+      - wait_template: "{{ app.match in (state_attr(box, 'current_activity') or '') | lower }}"
+        timeout: {seconds: 20}
+        continue_on_timeout: false
+  # 5. Change the channel
+  - if: "{{ digits | count > 0 }}"
+    then:
+      - if: "{{ not was_open }}"
+        then:
+          - delay: {seconds: "{{ app_load_seconds }}"}
+          - if: "{{ keys_before_number | count > 0 }}"
+            then:
+              - action: remote.send_command
+                target: {entity_id: "{{ box }}"}
+                data: {command: "{{ keys_before_number }}", delay_secs: 1}
+              - delay: {seconds: 2}
+      - action: remote.send_command
+        target: {entity_id: "{{ box }}"}
+        data: {command: "{{ digits + keys_after_number }}", delay_secs: 0.3}
+  - if: "{{ was_open and req in ['channel_up', 'channel_down'] }}"
+    then:
+      - action: remote.send_command
+        target: {entity_id: "{{ box }}"}
+        data: {command: "{{ req | upper }}"}

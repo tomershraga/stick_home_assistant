@@ -11,7 +11,7 @@ Hebrew text-to-speech. New devices need **no code** – expose them in HA and gi
  Home Assistant – Assist pipeline "עוזר עברית"
    1. Speech-to-text ...... Whisper (Groq, language he)
    2. Conversation agent .. Claude Haiku 5.5 (Anthropic) + Device control
-        • tools: every exposed device, "AC control", "Read details", "Recognize song", "Weather report", "Play music"
+        • tools: every exposed device, "AC control", "Read details", "Recognize song", "Weather report", "Play music", "TV control"
    3. Text-to-speech ...... Google Translate (language iw = Hebrew)
      │ reply (FLAC file)
      ▼
@@ -263,8 +263,36 @@ automation wakes it with Wake-on-LAN. No change to the stick or to Claude's inst
    with your MAC address and TV entity id. Now the TV's own power button in HA turns it on too.
 4. Expose the TV's media player entity with the alias **טלוויזיה**, then wait a few minutes or restart HA.
    If another TV entity is exposed (e.g. a streaming box), give it a clearly different alias.
+   (Using §15? Then un-expose it again – TV control replaces it.)
 
-## 15. Test
+## 15. StingTV and channels – "TV control"
+
+*"תשים קשת 12"*, *"תעביר לספורט 5"*, *"ערוץ הבא"*, *"תפתח יוטיוב"*, *"תגביר את הטלוויזיה"*. One sentence does the whole
+flow, also when everything is off. Needs §14 and the **Android TV Remote** integration for the Mi Box.
+
+```
+ "תשים קשת 12" → Claude → tool tv_control "channel 12" → answers "מעביר לקשת 12" at once
+     └ background script tv_flow: LG on → Mi Box input → wake box → open StingTV → keys 1, 2
+```
+
+1. **Check that StingTV accepts number keys.** Open a live channel in StingTV, then Settings → Tools → Actions →
+   *Remote: Send command*, target the Mi Box remote, YAML mode, `command: ["1", "2"]` → it must move to channel 12.
+   If it only shows the number, set `keys_after_number: [DPAD_CENTER]` in tv-flow.
+2. **Opening StingTV needs ADB.** Android TV Remote can't launch apps by package name since a Google Play Store change.
+   On the Mi Box: Settings → Device Preferences → About → press *Build* 7 times → Developer options → **USB debugging** on.
+   In HA: add integration **Android Debug Bridge** with the box's IP, port 5555; on the TV tick *Always allow* → OK.
+   Check from the Mi Box home screen: *Media player: Select source* on the new entity, `source: il.co.stingtv.atv`.
+3. Create the script from [`home-assistant/tv-flow.yaml`](../home-assistant/tv-flow.yaml) (id `tv_flow`, **not** exposed),
+   then [`home-assistant/tv-control.yaml`](../home-assistant/tv-control.yaml) (id `tv_control`, **exposed**).
+4. Un-expose the LG TV and Mi Box entities, so the AI uses only this tool.
+5. Paste the updated instructions into the Claude agent. Wait a few minutes or restart HA.
+
+- The TV and the box are found by integration; with more than one of either, fill the `*_override` variables in both scripts.
+- The TV input is picked by name (*Mi Box* / *Xiaomi* / *Android*). If yours is called e.g. `HDMI 1`, set `hdmi_source`.
+- Volume is the LG TV's own volume; "louder" / "quieter" = 3 steps.
+- Channel numbers come from StingTV's online guide (16/12/2026) and live in the `channels` list of tv-control.
+
+## 16. Test
 
 Settings → Voice assistants → `עוזר עברית` → ⋮ → **Debug** shows every run (transcript, tool calls, errors).
 Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) show exactly what a tool received.
@@ -274,6 +302,7 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 - Play a song near the stick → hold the front button ~1 s, or "Okay Nabu, איזה שיר מתנגן?"
 - "מה מזג האוויר?" / "מה ללבוש היום?" / "צריך מטרייה מחר?" / "יהיה קר הערב?" / "מה מזג האוויר ברקפת?"
 - With the TV off: "תדליק את הטלוויזיה"
+- With everything off: "תשים קשת 12" → "ערוץ הבא" → "תעביר לספורט 5" → "תכבה את הטלוויזיה"
 
 ---
 
@@ -304,6 +333,10 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 | Integration won't load: `Requirements for song_recognition not found` | HA couldn't install `shazamio` – check the log for the pip error; restart HA once more after a network hiccup |
 | LG TV can't be turned on / shows "unavailable" when off | The Wake-on-LAN automation is missing, disabled or has the wrong entity id (§14) |
 | Saving the TV automation: `triggers: This option isn't supported here` | It was pasted into a script – create it under **Automations** (§14) |
+| TV: the stick says "מעביר…" but nothing happens | Scripts → *TV flow* → ⋮ → Traces shows the step it stopped at (§15) |
+| TV: StingTV opens but the channel doesn't change | The number was sent too early – raise `app_load_seconds`; or StingTV opened on a menu – set `keys_before_number` (§15) |
+| TV: StingTV itself doesn't open | The *Android Debug Bridge* integration is missing or not authorised on the box (§15.2). More than one ADB device: set `adb_override` in tv-flow |
+| TV: "The Mi Box is offline" | The box is off or off the network. Some Xiaomi boxes can't be woken by HA after being switched off – let it sleep instead |
 | Tuya smart lock unavailable | HA's Tuya integration doesn't support locks – see community "Tuya Lock Bridge" / "Tuya-BLE" (HACS) |
 | Spoken reply is the whole English error | Flash the latest firmware and enable "Allow the device to perform Home Assistant actions" (§1.7) |
 | Weather: "משהו השתבש" / tool returns `Weather entity … is not available` | Wrong entity id – set `weather_entity` in the script to your `weather.…` entity (Settings → Entities) |

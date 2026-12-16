@@ -1,0 +1,185 @@
+# =====================================================================
+#  "TV control" – voice / chat tool for the AI (LG TV + Mi Box + StingTV)
+#
+#  "תשים קשת 12", "תעביר לספורט 5", "ערוץ הבא", "תפתח סטינג", "תפתח יוטיוב",
+#  "תגביר את הטלוויזיה", "תכבה את הטלוויזיה".
+#
+#  Two scripts:
+#   • TV control (this file)  – the tool the AI calls. Answers at once.
+#   • TV flow (tv-flow.yaml)  – the slow part, in the background: TV on →
+#     Mi Box input → wake the box → open the app → type the channel number.
+#
+#  Setup:
+#   1. Create tv-flow.yaml FIRST (its id must be script.tv_flow; don't expose it).
+#   2. Scripts → + Create script → ⋮ → Edit in YAML → paste this file → Save.
+#      The English alias makes the id script.tv_control.
+#   3. Voice assistants → Expose → expose "TV control"; un-expose the LG TV and
+#      Mi Box media players / remotes, so the AI uses only this tool.
+#   4. Update the agent's Instructions from claude-instructions-he.md.
+#
+#  The LG TV (webOS integration) and the Mi Box (Android TV Remote integration)
+#  are found automatically. If you have more than one of either, write the entity
+#  id in the *_override variables – here AND in tv-flow.yaml.
+#
+#  Channel numbers: StingTV's own TV guide, 16/12/2026
+#  (https://www.stingtv.co.il/content/broadcast/). Not every channel is in every
+#  package. If one moved, fix `channels` here and the short list in the instructions.
+# =====================================================================
+alias: TV control
+description: >-
+  Controls the living-room TV (טלוויזיה), its Mi Box streamer and the StingTV app.
+  Use it for EVERY TV request. Always pass ONE text field "command":
+  "on", "off";
+  "channel 12" (turns everything on, opens StingTV and goes to that channel number);
+  "channel_up", "channel_down";
+  "app sting", "app youtube", "app netflix";
+  "volume_up", "volume_down", "volume 20" (0-100), "mute", "unmute";
+  "home", "back", "ok", "up", "down", "left", "right", "play", "pause";
+  "channels" = returns the full list of channel numbers and names (use it when you
+  don't know a channel's number, then call again with "channel <number>").
+icon: mdi:television-play
+mode: queued
+fields:
+  command:
+    name: Command
+    description: '"on", "off", "channel 12", "channel_up", "channel_down", "app sting", "volume_up", "volume 20", "mute", "back", "channels"…'
+    required: true
+    selector:
+      text: {}
+sequence:
+  - variables:
+      tv_override: ""             # ← optional, e.g. media_player.lg_webos_tv_living_room
+      box_override: ""            # ← optional, e.g. remote.tv_slvn
+      tv: "{{ tv_override or (integration_entities('webostv') | select('search', '^media_player') | sort | first | default('')) }}"
+      box: "{{ box_override or (integration_entities('androidtv_remote') | select('search', '^remote') | sort | first | default('')) }}"
+      cmd: "{{ command | default('', true) | string | lower | trim }}"
+      number: "{{ cmd | regex_findall('[0-9]+') | first | default(-1) | int }}"
+      tv_on: "{{ tv != '' and states(tv) not in ['off', 'unavailable', 'unknown'] }}"
+      keys:
+        home: HOME
+        back: BACK
+        ok: DPAD_CENTER
+        up: DPAD_UP
+        down: DPAD_DOWN
+        left: DPAD_LEFT
+        right: DPAD_RIGHT
+        play: MEDIA_PLAY
+        pause: MEDIA_PAUSE
+      channels: >-
+        0=yes+ love ; 1=yes Movies Drama ; 2=yes Movies Action ; 3=yes Movies Comedy ; 4=yes ישראלי ; 5=yes+ cinema ;
+        6=yes+ diamonds ; 7=yes+ dark ; 8=yes דוקו ; 9=ישראל פלוס ; 10=ערוץ הכלכלה ; 11=כאן 11 ;
+        12=קשת 12 ; 13=רשת 13 ; 14=ערוץ 14 ; 15=i24 News ; 17=ערוץ הדרמות הטורקיות+ ; 18=yes TV Drama ;
+        19=yes TV Action ; 20=yes TV Comedy ; 21=ערוץ הדרמות הטורקיות 2 ; 22=ערוץ הדרמות הטורקיות 3 ; 23=ערוץ 23 רק ישראלי ; 24=ערוץ 24 החדש ;
+        25=הערוץ הים תיכוני ; 27=ערוץ ההומור ; 29=קומדיות קלאסיות ; 31=E! ; 32=הערוץ הים תיכוני+ ; 33=מכאן ;
+        34=ויוה סיפור אהבה ; 35=ויוה טלנובלות ; 36=ויוה איסטנבול ; 37=ויוה וינטג' ; 38=הערוץ הים תיכוני 2 ; 39=ערוץ הדרמות הספרדיות 1 ;
+        40=ערוץ הדרמות הספרדיות 2 ; 41=National Geographic ; 42=Discovery ; 43=NAT GEO WILD ; 44=ערוץ ההיסטוריה ; 45=ערוץ ההיסטוריה HD ;
+        46=ערוץ האקשן העולמי 1 ; 47=Animal Planet ; 48=DAYSTAR ; 49=ONE2 ; 50=ONE ; 51=ספורט 1 ;
+        52=ספורט 2 ; 53=ספורט 3 ; 54=ספורט 4 ; 55=ספורט 5 ; 56=ספורט 5 PLUS ; 57=ספורט 5 GOLD ;
+        58=ספורט 5 LIVE ; 59=ספורט 5 STARS ; 60=ספורט 5 MAX ; 61=Eurosport 1 ; 62=Eurosport 2 ; 64=ספורט 6 ;
+        65=בית+ ; 66=ערוץ העיצוב ; 67=ערוץ הנופש ; 68=ערוץ האהבה ; 69=ערוץ האופנה הישראלי ; 70=ערוץ הריאליטי ;
+        71=ערוץ השעשועונים ; 72=ערוץ הטיולים ; 73=ערוץ האוכל ; 74=ערוץ החיים הטובים ; 75=דרמות יומיות ; 76=Beautyz ;
+        77=yes Movies Kids ; 78=יויו ; 79=שירי ילדותי ; 80=כאן חינוכית ; 81=בייבי ; 82=הופ! ;
+        83=ילדות ישראלית ; 84=Disney Jr. ; 85=NICK Junior ; 86=ערוץ הכוכבים ; 87=ערוץ הילדים ; 88=ZOOM TOON ;
+        89=Disney Channel ; 90=ZOOM ; 91=Nickelodeon ; 92=WiZ ; 93=ערוץ ג'וניור ; 94=TeenNick ;
+        95=לולי ; 96=ילדותי ; 97=ערוץ הידברות ; 98=ערוץ 98 ; 99=ערוץ הכנסת ; 102=CNN ;
+        103=Sky News ; 104=FRANCE 24 ; 105=Fox News ; 106=Bloomberg Television ; 107=FRANCE 24 français ; 108=CGTN ;
+        109=ערוץ הסרטים הים תיכוני 2 ; 110=ערוץ האקשן העולמי 2 ; 111=ערוץ הסרטים הים תיכוני 1 ; 112=ערוץ הדרמות ההודיות 1 ; 113=ערוץ הדרמות ההודיות 2 ; 114=Bollywood סרטים הודים ;
+        115=Bollywood סדרות ; 116=ערוץ הבריאות ; 117=ערוץ אגו ; 118=i24 News ENG ; 119=i24 News ARABIC ; 120=RTL ;
+        121=VOX ; 122=SAT 1 ; 123=GTV ; 124=CGTN DOCUMENTARY ; 125=TVE ; 126=METV ;
+        127=PROTV ; 128=ZTV ; 129=Mediaset ; 131=France 3 ; 132=France 2 ; 133=arte ;
+        140=IETV ; 141=Hala TV ; 146=EUROSTAR ; 147=RTM ; 148=JimJam ; 181=Rus1 ;
+        182=PLANETA RTR ; 183=Dom Kino Premium ; 184=NASHE KINO ; 185=REN TV ; 186=VREMYA ; 187=TELECAFE ;
+        188=Bober ; 191=CTC ; 192=NTV MIR ; 195=TVCI ; 196=1+1 International ; 197=KRAVTAL TV ;
+        198=SHANSON TV ; 199=Dom Kino ; 200=מוזיקה il ; 201=במה ישראלית ; 202=MTV 00s ; 203=MTV ;
+        204=MTV (204) ; 205=TLC ; 206=MTV HITS ; 207=STINGRAY Classica ; 208=MEZZO ; 209=MEZZO Live ;
+        210=ערוץ המוסיקה היוונית ; 212=Foody ; 213=Russian MusicBox ; 215=IDXTRA ; 220=Carousel ; 221=דוק ערוץ הבריאות של ישראל ;
+        222=Yes POP UP ; 223=JimJam ; 311=כאן 11 מונגש ; 312=קשת 12 מונגש ; 313=רשת 13 מונגש ; 501=ONE EDGE ;
+        502=ONE DOCO ; 560=ספורט 5 4K ; 888=iTV
+  - variables:
+      channel_name: >-
+        {{ channels.split(' ; ') | select('match', '^' ~ number ~ '=') | map('regex_replace', '^[0-9]+=', '') | first | default('') }}
+      is_flow: "{{ cmd.startswith('app ') or cmd in ['channel_up', 'channel_down'] or (cmd.startswith('channel ') and number >= 0) }}"
+      problem: >-
+        {%- if cmd == 'channels' -%}
+        {%- elif tv == '' -%}LG TV not found - set tv_override in the script
+        {%- elif is_flow or cmd in keys -%}
+          {%- if box == '' -%}Mi Box not found - add the Android TV Remote integration or set box_override
+          {%- elif tv_on and states(box) == 'unavailable' -%}The Mi Box is offline
+          {%- elif cmd in keys and not tv_on -%}The TV is off
+          {%- elif cmd.startswith('app ') and cmd[4:] | trim not in ['sting', 'youtube', 'netflix'] -%}Unknown app
+          {%- endif -%}
+        {%- elif (cmd.startswith('volume') or cmd in ['mute', 'unmute']) and not tv_on -%}The TV is off
+        {%- endif -%}
+  - if:
+      - condition: template
+        value_template: "{{ problem | trim != '' }}"
+    then:
+      - variables:
+          result: {success: false, error: "{{ problem | trim }}"}
+      - stop: "{{ problem | trim }}"
+        response_variable: result
+  - choose:
+      - conditions: "{{ cmd == 'channels' }}"
+        sequence:
+          - variables:
+              result: {success: true, channels: "{{ channels }}"}
+          - stop: Channel list
+            response_variable: result
+      # ---- slow things: run in the background, answer now ----
+      - conditions: "{{ is_flow }}"
+        sequence:
+          - action: script.turn_on
+            target: {entity_id: script.tv_flow}
+            data:
+              variables:
+                request: "{{ cmd }}"
+          - variables:
+              result:
+                success: true
+                status: started
+                channel_name: "{{ channel_name if cmd.startswith('channel ') else '' }}"
+          - stop: Started
+            response_variable: result
+      # ---- quick things ----
+      - conditions: "{{ cmd == 'on' }}"
+        sequence:
+          - action: media_player.turn_on
+            target: {entity_id: "{{ tv }}"}
+      - conditions: "{{ cmd == 'off' }}"
+        sequence:
+          - action: script.turn_off
+            target: {entity_id: script.tv_flow}
+          - action: media_player.turn_off
+            target: {entity_id: "{{ tv }}"}
+      - conditions: "{{ cmd in keys }}"
+        sequence:
+          - action: remote.send_command
+            target: {entity_id: "{{ box }}"}
+            data: {command: "{{ keys[cmd] }}"}
+      - conditions: "{{ cmd in ['volume_up', 'volume_down'] }}"
+        sequence:
+          - repeat:
+              count: 3            # one request = 3 steps
+              sequence:
+                - action: "media_player.{{ cmd }}"
+                  target: {entity_id: "{{ tv }}"}
+                - delay: {milliseconds: 250}
+      - conditions: "{{ cmd in ['mute', 'unmute'] }}"
+        sequence:
+          - action: media_player.volume_mute
+            target: {entity_id: "{{ tv }}"}
+            data: {is_volume_muted: "{{ cmd == 'mute' }}"}
+      - conditions: "{{ cmd.startswith('volume') and number >= 0 }}"
+        sequence:
+          - action: media_player.volume_set
+            target: {entity_id: "{{ tv }}"}
+            data: {volume_level: "{{ [number, 100] | min / 100 }}"}
+    default:
+      - variables:
+          result: {success: false, error: Unknown command}
+      - stop: Unknown command
+        response_variable: result
+  - variables:
+      result: {success: true}
+  - stop: Done
+    response_variable: result
