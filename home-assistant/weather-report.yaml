@@ -2,38 +2,51 @@
 #  "Weather report" – voice tool for the AI
 #
 #  Lets you ask "Okay Nabu, מה מזג האוויר?", "כמה מעלות בחוץ?",
-#  "מה ללבוש היום?", "צריך מטרייה מחר?". Claude calls this script, gets the
-#  current weather + the forecast for the hours you'll be out + a clothing
-#  hint, and answers in one short Hebrew sentence.
+#  "מה ללבוש היום?", "צריך מטרייה מחר?" – and also for any other place:
+#  "מה מזג האוויר ברקפת?", "מה ללבוש מחר בירושלים?", "כמה מעלות בפריז?".
+#  Claude calls this script, gets the current weather + the forecast for the
+#  hours you'll be out + a clothing hint, and answers in one short Hebrew
+#  sentence.
 #
-#  Uses the weather entity HA created at onboarding (Met.no, usually
-#  weather.forecast_home) – free, no API key.
+#  Sources (both free, no API key):
+#   - No place given → your home: the weather entity HA created at onboarding
+#     (Met.no, usually weather.forecast_home).
+#   - A place given → Open-Meteo: its geocoding finds the place by name
+#     (Hebrew names work best, e.g. "רקפת"), then its forecast API.
 #
 #  Setup:
-#   1. Settings → Devices & services → check you have a weather entity
-#      (Met.no / "Forecast Home"). If not: Add integration → Meteorologisk
-#      institutt (Met.no) → your home location.
-#   2. Settings → Entities → search "weather." → copy its entity id. If it is
-#      not weather.forecast_home, change `weather_entity` below.
+#   1. Home weather: Settings → Devices & services → you need a weather entity
+#      (Met.no / "Forecast Home"). If its id is not weather.forecast_home,
+#      change `weather_entity` below.
+#   2. Other places: add the two rest_commands from
+#      home-assistant/weather-rest-commands.yaml to configuration.yaml and
+#      restart HA (Settings → System → ⋮ → Restart).
 #   3. Scripts → + Create script → ⋮ → Edit in YAML → paste the block below →
 #      Save. The English alias makes the id script.weather_report.
+#      (Updating: open the existing script → ⋮ → Edit in YAML → replace all.)
 #   4. Voice assistants → Expose → expose the script "Weather report".
-#      (No need to expose the weather entity itself.)
 #   5. Update the agent's Instructions from claude-instructions-he.md.
 #
-#  Field `when`: "now" (next 6 hours – the default, "I'm going out"),
-#  "today" (rest of today), "tonight" (18:00–06:00) or "tomorrow" (07:00–22:00).
-#  Hebrew words (עכשיו / היום / הערב / מחר) work too.
+#  Fields (both required text – send "" when not used):
+#   when:     "now" (next 6 hours – the default, "I'm going out"), "today"
+#             (rest of today), "tonight" (18:00–06:00) or "tomorrow"
+#             (07:00–22:00). Hebrew words (עכשיו / היום / הערב / מחר) work too.
+#   location: "" for home, or the place as the user said it in Hebrew, then
+#             " / " and its English name – e.g. "רקפת / Rakefet",
+#             "פריז / Paris". Hebrew is tried first, English as a fallback;
+#             places in Israel win when a name matches several.
 # =====================================================================
 alias: Weather report
 description: >-
   Weather outside: current temperature, feels-like temperature, rain, wind and
-  UV, the forecast for the coming hours, and a clothing hint. Use it for ANY
-  question about the weather, the temperature outside, rain / umbrella, or what
-  to wear when going out (e.g. "מה מזג האוויר?", "כמה מעלות בחוץ?",
-  "מה ללבוש?", "צריך מטרייה?", "יהיה קר הערב?", "מה ללבוש מחר?").
-  Pass ONE text field "when": "now" (default – next hours), "today",
-  "tonight" or "tomorrow". Then answer briefly in Hebrew.
+  UV, the forecast for the coming hours, and a clothing hint – at home or in
+  any other place. Use it for ANY question about the weather, the temperature
+  outside, rain / umbrella, or what to wear when going out (e.g. "מה מזג
+  האוויר?", "כמה מעלות בחוץ?", "מה ללבוש?", "צריך מטרייה?", "יהיה קר הערב?",
+  "מה מזג האוויר ברקפת?", "מה ללבוש מחר בירושלים?"). Pass TWO text fields:
+  "when" = "now" (default – next hours), "today", "tonight" or "tomorrow";
+  "location" = "" for home, otherwise the place in Hebrew + " / " + its
+  English name (e.g. "רקפת / Rakefet"). Then answer briefly in Hebrew.
 icon: mdi:weather-partly-cloudy
 mode: parallel
 fields:
@@ -43,9 +56,15 @@ fields:
     required: true
     selector:
       text: {}
+  location:
+    name: Location
+    description: '"" for home, or "<Hebrew name> / <English name>", e.g. "רקפת / Rakefet"'
+    required: true
+    selector:
+      text: {}
 sequence:
   - variables:
-      # ↓↓ change if your weather entity has another id
+      # ↓↓ change if your home weather entity has another id
       weather_entity: weather.forecast_home
       w: "{{ (when if (when is defined and when) else 'now') | string | lower | trim }}"
       period: >-
@@ -53,9 +72,17 @@ sequence:
         {%- elif 'night' in w or 'evening' in w or 'ערב' in w or 'לילה' in w -%}tonight
         {%- elif 'today' in w or 'היום' in w -%}today
         {%- else -%}now{%- endif -%}
+      loc_raw: "{{ (location if (location is defined and location) else '') | string | trim }}"
+      # "home" / "בית" / "" all mean the home weather
+      loc: >-
+        {{ '' if (loc_raw | lower) in ['', 'home', 'בית', 'הבית', 'none', 'null', 'בבית'] else loc_raw }}
+      names: >-
+        {{ (loc | replace('|', '/')).split('/') | map('trim') | reject('eq', '') | list }}
       hourly_resp: {}
       daily_resp: {}
-  # Met.no supports both; continue_on_error keeps it working with providers that don't
+      place: {}
+      om: {}
+  # ---- Home: Met.no (local, always fetched – fast) ----
   - action: weather.get_forecasts
     target:
       entity_id: "{{ weather_entity }}"
@@ -70,6 +97,49 @@ sequence:
       type: daily
     response_variable: daily_resp
     continue_on_error: true
+  # ---- Another place: Open-Meteo geocoding + forecast ----
+  - if:
+      - condition: template
+        value_template: "{{ loc != '' and names | count > 0 }}"
+    then:
+      - action: rest_command.weather_geocode
+        data:
+          name: "{{ names[0] }}"
+        response_variable: geo_he
+        continue_on_error: true
+      - action: rest_command.weather_geocode
+        data:
+          name: "{{ names[1] if names | count > 1 else names[0] }}"
+        response_variable: geo_en
+        continue_on_error: true
+      # (HA ≥ 2025.4: "variables" updates the outer `place` defined above)
+      - variables:
+          place: >-
+            {%- set ns = namespace(p=none) -%}
+            {%- for g in [geo_he if geo_he is defined else none, geo_en if geo_en is defined else none] -%}
+              {%- if ns.p is none and g is mapping and g.content is defined and g.content is mapping
+                     and g.content.results is defined and (g.content.results | count) > 0 -%}
+                {%- set r = g.content.results -%}
+                {%- set il = r | selectattr('country_code', 'defined') | selectattr('country_code', 'eq', 'IL') | list -%}
+                {%- set ns.p = il[0] if il else r[0] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.p if ns.p is not none else {} }}
+      - if:
+          - condition: template
+            value_template: "{{ place is mapping and place.latitude is defined }}"
+        then:
+          - action: rest_command.weather_open_meteo
+            data:
+              lat: "{{ place.latitude }}"
+              lon: "{{ place.longitude }}"
+            response_variable: om_resp
+            continue_on_error: true
+          - variables:
+              om: >-
+                {{ om_resp.content if (om_resp is defined and om_resp is mapping
+                   and om_resp.content is defined and om_resp.content is mapping) else {} }}
+  # ---- Normalise both sources to the same shape ----
   - variables:
       cond_he:
         clear-night: בהיר
@@ -87,27 +157,123 @@ sequence:
         sunny: שמשי
         windy: רוח חזקה
         windy-variant: רוח חזקה ועננים
+      # Open-Meteo WMO weather codes → HA conditions
+      wmo_map:
+        0: sunny
+        1: sunny
+        2: partlycloudy
+        3: cloudy
+        45: fog
+        48: fog
+        51: rainy
+        53: rainy
+        55: rainy
+        56: rainy
+        57: rainy
+        61: rainy
+        63: rainy
+        65: pouring
+        66: rainy
+        67: pouring
+        71: snowy
+        73: snowy
+        75: snowy
+        77: snowy
+        80: rainy
+        81: rainy
+        82: pouring
+        85: snowy
+        86: snowy
+        95: lightning-rainy
+        96: lightning-rainy
+        99: lightning-rainy
       rainy_conds: ["rainy", "pouring", "lightning-rainy", "hail", "snowy-rainy", "snowy"]
       weekday: "{{ ['שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת', 'ראשון'][now().weekday()] }}"
-      wind_unit: "{{ state_attr(weather_entity, 'wind_speed_unit') or 'km/h' }}"
-      to_kmh: "{{ {'km/h': 1, 'm/s': 3.6, 'mph': 1.609, 'kn': 1.852, 'ft/s': 1.097}.get(wind_unit, 1) }}"
-      cur_t: "{{ state_attr(weather_entity, 'temperature') | float(none) }}"
-      cur_rh: "{{ state_attr(weather_entity, 'humidity') | float(50) }}"
-      cur_wind: "{{ (state_attr(weather_entity, 'wind_speed') | float(0)) * (to_kmh | float(1)) }}"
-      cur_uv: "{{ state_attr(weather_entity, 'uv_index') | float(0) }}"
+      remote: "{{ loc != '' }}"
+      om_ok: "{{ om is mapping and om.hourly is defined and om.current is defined }}"
+      place_name: >-
+        {%- if loc == '' -%}home
+        {%- elif place is mapping and place.name is defined -%}
+          {{ place.name }}{{ (', ' ~ place.admin1) if (place.admin1 is defined and place.admin1 and place.country_code | default('') == 'IL') else '' }}{{ (', ' ~ place.country) if (place.country is defined and place.country and place.country_code | default('') != 'IL') else '' }}
+        {%- else -%}{{ loc }}{%- endif -%}
+      # Open-Meteo local times have no offset – add it so they compare correctly
+      om_off: >-
+        {%- set o = (om.utc_offset_seconds if (om is mapping and om.utc_offset_seconds is defined) else 0) | int(0) -%}
+        {%- set a = o | abs -%}
+        {{ ('+' if o >= 0 else '-') ~ ('%02d' | format(a // 3600)) ~ ':' ~ ('%02d' | format((a % 3600) // 60)) }}
+      to_kmh: >-
+        {{ 1 if remote else {'km/h': 1, 'm/s': 3.6, 'mph': 1.609, 'kn': 1.852, 'ft/s': 1.097}.get(state_attr(weather_entity, 'wind_speed_unit') or 'km/h', 1) }}
+      cur_t: >-
+        {{ (om.current.temperature_2m if om_ok else none) if remote
+           else state_attr(weather_entity, 'temperature') | float(none) }}
+      cur_rh: "{{ ((om.current.relative_humidity_2m if om_ok else 50) if remote else state_attr(weather_entity, 'humidity')) | float(50) }}"
+      cur_wind: "{{ ((om.current.wind_speed_10m if om_ok else 0) if remote else state_attr(weather_entity, 'wind_speed')) | float(0) * (to_kmh | float(1)) }}"
+      cur_uv: "{{ ((om.current.uv_index if om_ok else 0) if remote else state_attr(weather_entity, 'uv_index')) | float(0) }}"
+      cur_feels: "{{ (om.current.apparent_temperature | float(none)) if (remote and om_ok) else none }}"
+      cur_cond: >-
+        {%- if remote -%}
+          {%- if om_ok -%}
+            {%- set c = wmo_map.get(om.current.weather_code | int(3), 'cloudy') -%}
+            {{ 'clear-night' if (c == 'sunny' and (om.current.is_day | int(1)) == 0) else c }}
+          {%- else -%}unknown{%- endif -%}
+        {%- else -%}{{ states(weather_entity) }}{%- endif -%}
       hourly: >-
-        {{ hourly_resp[weather_entity].forecast
-           if (hourly_resp is mapping and weather_entity in hourly_resp) else [] }}
+        {%- if remote -%}
+          {%- if om_ok -%}
+            {%- set h = om.hourly -%}
+            {%- set ns = namespace(out=[]) -%}
+            {%- for i in range(h.time | count) -%}
+              {%- set c = wmo_map.get(h.weather_code[i] | int(3), 'cloudy') -%}
+              {%- if c == 'sunny' and h.is_day is defined and (h.is_day[i] | int(1)) == 0 -%}{%- set c = 'clear-night' -%}{%- endif -%}
+              {%- set ns.out = ns.out + [{
+                  'datetime': h.time[i] ~ ':00' ~ om_off,
+                  'condition': c,
+                  'temperature': h.temperature_2m[i],
+                  'apparent_temperature': h.apparent_temperature[i],
+                  'humidity': h.relative_humidity_2m[i],
+                  'precipitation': h.precipitation[i],
+                  'precipitation_probability': h.precipitation_probability[i],
+                  'wind_speed': h.wind_speed_10m[i]}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          {%- else -%}{{ [] }}{%- endif -%}
+        {%- else -%}
+          {{ hourly_resp[weather_entity].forecast
+             if (hourly_resp is mapping and weather_entity in hourly_resp) else [] }}
+        {%- endif -%}
       daily: >-
-        {{ daily_resp[weather_entity].forecast
-           if (daily_resp is mapping and weather_entity in daily_resp) else [] }}
+        {%- if remote -%}
+          {%- if om_ok and om.daily is defined -%}
+            {%- set d = om.daily -%}
+            {%- set ns = namespace(out=[]) -%}
+            {%- for i in range(d.time | count) -%}
+              {%- set ns.out = ns.out + [{
+                  'datetime': d.time[i] ~ 'T12:00:00' ~ om_off,
+                  'condition': wmo_map.get(d.weather_code[i] | int(3), 'cloudy'),
+                  'temperature': d.temperature_2m_max[i],
+                  'templow': d.temperature_2m_min[i],
+                  'precipitation': d.precipitation_sum[i],
+                  'precipitation_probability': d.precipitation_probability_max[i],
+                  'wind_speed': d.wind_speed_10m_max[i]}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          {%- else -%}{{ [] }}{%- endif -%}
+        {%- else -%}
+          {{ daily_resp[weather_entity].forecast
+             if (daily_resp is mapping and weather_entity in daily_resp) else [] }}
+        {%- endif -%}
       result: >-
         {#- Feels-like (Steadman apparent temperature): humidity makes heat feel hotter, wind makes cold feel colder -#}
         {%- macro feels(t, rh, wind_kmh) -%}
           {%- set vp = rh / 100 * 6.105 * (2.718281828 ** (17.27 * t / (237.7 + t))) -%}
           {{- (t + 0.33 * vp - 0.70 * (wind_kmh / 3.6) - 4.0) | round(1) -}}
         {%- endmacro -%}
-        {%- if states(weather_entity) in ['unknown', 'unavailable'] or cur_t is none -%}
+        {%- if remote and not (place is mapping and place.latitude is defined) -%}
+          {{ {'place_not_found': loc,
+              'note': 'No place with this name was found. Tell the user briefly in Hebrew and ask for a nearby town or the exact name.'} }}
+        {%- elif remote and not om_ok -%}
+          {{ {'error': 'Weather service (Open-Meteo) not reachable for ' ~ place_name} }}
+        {%- elif not remote and (states(weather_entity) in ['unknown', 'unavailable'] or cur_t is none) -%}
           {{ {'error': 'Weather entity ' ~ weather_entity ~ ' is not available'} }}
         {%- else -%}
         {%- set now_ = now() -%}
@@ -129,7 +295,7 @@ sequence:
         {%- set ns = namespace(hours=[], tmin=100, tmax=-100, fmin=100, fmax=-100, rain=0, prob=0, wind=0, conds=[], rain_hours=[], n=0) -%}
         {%- for f in hourly -%}
           {%- set dt = as_datetime(f.datetime) | as_local -%}
-          {%- if start <= dt <= end -%}
+          {%- if start <= dt <= end and f.temperature is not none -%}
             {%- set t = f.temperature | float(0) -%}
             {%- set rh = (f.humidity if (f.humidity is defined and f.humidity is not none) else cur_rh) | float(50) -%}
             {%- set ws = (f.wind_speed if (f.wind_speed is defined and f.wind_speed is not none) else 0) | float(0) * (to_kmh | float(1)) -%}
@@ -172,7 +338,7 @@ sequence:
               'rain_mm': d.precipitation | default(none),
               'rain_chance': d.precipitation_probability | default(none)} -%}
           {#- No hourly data for this window → fall back to the daily numbers -#}
-          {%- if ns.n == 0 and d.temperature is defined -%}
+          {%- if ns.n == 0 and d.temperature is defined and d.temperature is not none -%}
             {%- set ns.tmax = d.temperature | float(0) -%}
             {%- set ns.tmin = (d.templow if (d.templow is defined and d.templow is not none) else d.temperature) | float(0) -%}
             {%- set ns.fmax = ns.tmax -%}{%- set ns.fmin = ns.tmin -%}
@@ -183,10 +349,11 @@ sequence:
             {%- set ns.n = 1 -%}
           {%- endif -%}
         {%- endif -%}
+        {%- set cur_fl = cur_feels if cur_feels is not none else (feels(cur_t, cur_rh, cur_wind) | float(cur_t)) -%}
         {%- if ns.n == 0 -%}
           {#- Nothing at all → use the current conditions -#}
           {%- set ns.tmin = cur_t -%}{%- set ns.tmax = cur_t -%}
-          {%- set ns.fmin = feels(cur_t, cur_rh, cur_wind) | float(cur_t) -%}{%- set ns.fmax = ns.fmin -%}
+          {%- set ns.fmin = cur_fl -%}{%- set ns.fmax = cur_fl -%}
           {%- set ns.wind = cur_wind -%}
         {%- endif -%}
         {%- set rain_expected = ns.rain >= 0.5 or ns.prob >= 40 or (ns.rain_hours | count) > 0 -%}
@@ -208,6 +375,7 @@ sequence:
           {%- set extra.items = extra.items + ['כובע וקרם הגנה'] -%}
         {%- endif -%}
         {%- set out = {
+            'location': place_name,
             'period': period,
             'time_now': now_.strftime('%H:%M'),
             'weekday': weekday,
@@ -223,12 +391,12 @@ sequence:
             'hours': ns.hours,
             'day_forecast': day,
             'clothing_hint': base ~ ((' + ' ~ (extra.items | join(' + '))) if extra.items else ''),
-            'units': 'temperatures °C, wind km/h'} -%}
+            'units': 'temperatures °C, wind km/h; times are Israel time'} -%}
         {%- if period in ['now', 'today'] -%}
           {%- set out = dict(out, current={
               'temperature': cur_t | round(0) | int,
-              'feels_like': feels(cur_t, cur_rh, cur_wind) | float(cur_t) | round(0) | int,
-              'condition': cond_he.get(states(weather_entity), states(weather_entity)),
+              'feels_like': cur_fl | round(0) | int,
+              'condition': cond_he.get(cur_cond, cur_cond),
               'humidity': cur_rh | int,
               'wind_kmh': cur_wind | round(0) | int,
               'uv_index': cur_uv}) -%}

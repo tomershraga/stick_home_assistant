@@ -180,13 +180,17 @@ dashboard).
 ## 11. Weather and what to wear
 
 Say *"Okay Nabu, מה מזג האוויר?"*, *"כמה מעלות בחוץ?"*, *"מה ללבוש היום?"*, *"צריך מטרייה מחר?"* or
-*"יהיה קר הערב?"*. Claude calls one tool, gets the current weather, the forecast for the hours you'll be out and a
+*"יהיה קר הערב?"* – or about any other place: *"מה מזג האוויר ברקפת?"*, *"מה ללבוש מחר בירושלים?"*,
+*"כמה מעלות בפריז?"*. Claude calls one tool, gets the current weather, the forecast for the hours you'll be out and a
 clothing hint, and answers e.g. *"עכשיו 14 מעלות ומרגיש כמו 10, וב-15:00 צפוי גשם – קח סווטשירט וג'קט ומטרייה."*
-Free – it uses HA's own weather entity (Met.no), no API key.
+Free, no API key: home = HA's own weather entity (Met.no); another place = Open-Meteo (geocoding by name +
+forecast) through two `rest_command`s.
 
 ```
- "מה ללבוש?" → Claude → tool weather_report (when = now | today | tonight | tomorrow)
-     │ weather.get_forecasts (hourly + daily) on weather.forecast_home
+ "מה ללבוש ברקפת?" → Claude → tool weather_report (when = now | today | tonight | tomorrow,
+                                                  location = "" | "רקפת / Rakefet")
+     │ location ""  → weather.get_forecasts (hourly + daily) on weather.forecast_home
+     │ location set → rest_command.weather_geocode (Hebrew name, then English) → weather_open_meteo
      ▼
  current temp / feels-like / humidity / wind / UV, min–max and feels-like for the window,
  rain mm + rain hours, conditions in Hebrew, compact hourly list, clothing_hint
@@ -196,10 +200,19 @@ Free – it uses HA's own weather entity (Met.no), no API key.
    `weather.forecast_home` (Met.no). If there is none: Add integration **Meteorologisk institutt (Met.no)**.
 2. **Script** – create it from [`home-assistant/weather-report.yaml`](../home-assistant/weather-report.yaml)
    (English alias → id `script.weather_report`). If your entity has another id, change `weather_entity` at the top.
-3. **Expose** the script *Weather report* (Voice assistants → Expose). The weather entity itself need not be exposed.
-4. **Instructions** – paste the updated block from
+3. **Other places** – add the two REST commands from
+   [`home-assistant/weather-rest-commands.yaml`](../home-assistant/weather-rest-commands.yaml) to
+   `/config/configuration.yaml` (under an existing `rest_command:` if you have one), Settings → Tools → YAML →
+   *Check configuration*, then restart HA. Test: Settings → Tools → Actions → *RESTful Command: weather_geocode*
+   with `name: רקפת`.
+4. **Expose** the script *Weather report* (Voice assistants → Expose). The weather entity itself need not be exposed.
+5. **Instructions** – paste the updated block from
    [`claude-instructions-he.md`](../home-assistant/claude-instructions-he.md) into the Claude agent.
-5. Wait a few minutes or restart HA so the conversation picks up the new tool.
+6. Wait a few minutes or restart HA so the conversation picks up the new tool.
+
+Places: Hebrew names find more places than English ones (Open-Meteo found `רקפת` but not `Rakefet`), so Claude
+sends both – `"רקפת / Rakefet"` – and the script tries the Hebrew one first; places in Israel win when a name
+matches several. Times are always Israel time, also for places abroad.
 
 Windows: `now` = the next 6 hours, `today` = until midnight, `tonight` = 18:00–06:00, `tomorrow` = 07:00–22:00.
 The clothing hint uses the **coldest feels-like** temperature in the window (Steadman apparent temperature –
@@ -216,7 +229,7 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 - "Okay Nabu, תדליק את המזגן" → "תוריד ל-22" → "מאוורר על גבוה" → "תכבה את המזגן"
 - "מה שיעורי הבית של <שם> מאתמול?" / "מה המערכת של <שם> ביום ראשון?"
 - Play a song near the stick → hold the front button ~1 s, or "Okay Nabu, איזה שיר מתנגן?"
-- "מה מזג האוויר?" / "מה ללבוש היום?" / "צריך מטרייה מחר?" / "יהיה קר הערב?"
+- "מה מזג האוויר?" / "מה ללבוש היום?" / "צריך מטרייה מחר?" / "יהיה קר הערב?" / "מה מזג האוויר ברקפת?"
 
 ---
 
@@ -251,3 +264,5 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 | Weather: Claude answers from its own knowledge / says it has no weather | Script not exposed, or the old tool list is cached – expose *Weather report*, wait a few minutes or restart HA, re-paste the instructions |
 | Weather: only daily numbers, no hours | Your weather provider has no hourly forecast – the script falls back to the daily forecast automatically |
 | Stick reboots on long spoken replies (weather, a joke…), log `CRASH DETECTED … Abort` with `multi_heap` / `tlsf` asserts (`wifi_malloc`, `lwip mem_free`) | HA streams long LLM replies to the stick while still generating them, and that streaming path corrupted the heap (short replies and `tts.speak` were fine). The patched `voice_assistant` in `esphome/components` waits for the finished file – copy it to `/config/esphome/components/voice_assistant` and flash (§1.4) |
+| Weather in a place: "לא מצאתי את המקום" | Open-Meteo's geocoding doesn't know that name – say a nearby town, or check Settings → Tools → Actions → *RESTful Command: weather_geocode* with the Hebrew name |
+| Weather in a place: "משהו השתבש" / `Action rest_command.weather_geocode not found` | The REST commands aren't loaded – add `weather-rest-commands.yaml` to `configuration.yaml` and restart HA |

@@ -1,0 +1,27 @@
+# =====================================================================
+#  Open-Meteo REST commands for the "Weather report" tool (other places)
+#
+#  Free, no API key. Used only when you ask about a place other than home
+#  ("מה מזג האוויר ברקפת?").
+#
+#  Setup: add the block below to /config/configuration.yaml (File editor /
+#  Studio Code Server / Samba). If configuration.yaml already has a
+#  `rest_command:` section, add only the two entries under it.
+#  Then Settings → Tools → YAML → Check configuration, and restart HA.
+#
+#  Test: Settings → Tools → Actions → "RESTful Command: weather_geocode",
+#  data `name: רקפת` → the response lists Rakefet with its coordinates.
+# =====================================================================
+rest_command:
+  # Finds a place by name. Hebrew names work best ("רקפת"); English as fallback.
+  weather_geocode:
+    url: "https://geocoding-api.open-meteo.com/v1/search?name={{ name | urlencode }}&count=5&language=he&format=json"
+    method: get
+    timeout: 10
+
+  # Current weather + 3-day hourly/daily forecast for lat/lon, in the place's local time.
+  weather_open_meteo:
+    url: >-
+      https://api.open-meteo.com/v1/forecast?latitude={{ lat }}&longitude={{ lon }}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,uv_index,is_day&hourly=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,precipitation_probability,weather_code,wind_speed_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max&timezone=auto&forecast_days=3&wind_speed_unit=kmh
+    method: get
+    timeout: 10

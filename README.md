@@ -22,7 +22,8 @@ or ask about the kids' homework and timetable from Mashov – ask what the weath
 | [`home-assistant/read-details.yaml`](home-assistant/read-details.yaml) | Read details tool (attributes of labelled entities, Mashov timetable summary) |
 | [`custom_components/song_recognition`](custom_components/song_recognition) | HA integration: Shazam song recognition as a speech-to-text engine + *Last recognized song* sensor |
 | [`home-assistant/recognize-song.yaml`](home-assistant/recognize-song.yaml) | Recognize song voice tool (starts the stick's song mode) |
-| [`home-assistant/weather-report.yaml`](home-assistant/weather-report.yaml) | Weather report voice tool – weather now / today / tonight / tomorrow + what to wear |
+| [`home-assistant/weather-report.yaml`](home-assistant/weather-report.yaml) | Weather report voice tool – weather now / today / tonight / tomorrow + what to wear, at home or in any named place |
+| [`home-assistant/weather-rest-commands.yaml`](home-assistant/weather-rest-commands.yaml) | Open-Meteo REST commands (geocoding + forecast) for weather in other places |
 | [`home-assistant/song-announcer-instructions-he.md`](home-assistant/song-announcer-instructions-he.md) | Instructions for the song pipeline's Claude agent |
 | `home-assistant/archive/` | Earlier AC approaches (fixed sentences / fixed settings), kept for reference |
 
