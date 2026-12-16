@@ -1,0 +1,28 @@
+# =====================================================================
+#  "LG TV - turn on" – AUTOMATION (not a script) that wakes the LG TV
+#
+#  The LG webOS integration talks to the TV over the network, so it can't
+#  turn on a TV that is off. This automation catches Home Assistant's
+#  "turn on" request and sends a Wake-on-LAN packet instead. With it, the
+#  TV also shows as "off" rather than "unavailable".
+#
+#  Setup:
+#   1. On the TV, allow waking over the network:
+#      2025+ models: Settings → Support → IP control settings → Wake on LAN
+#      2017+ models: Settings → General → Mobile TV On → Turn On Via WiFi
+#   2. Settings → Devices & services → Add integration → Wake on LAN →
+#      the TV's MAC address. With the TV off, its button must wake the TV.
+#   3. Settings → Automations & scenes → Create automation → ⋮ → Edit in
+#      YAML → paste the block below. Replace the MAC address and, if yours
+#      is different, the entity id.
+#   4. Voice assistants → Expose → expose the TV with the alias טלוויזיה.
+# =====================================================================
+alias: LG TV - turn on
+triggers:
+  - trigger: webostv.turn_on
+    entity_id: media_player.lg_webos_tv_living_room
+actions:
+  - action: wake_on_lan.send_magic_packet
+    data:
+      mac: "AA:BB:CC:DD:EE:FF"
+mode: single

@@ -251,7 +251,20 @@ Music Assistant finds the music in Apple Music and plays it on the living-room S
 
 Apple's sign-in expires after 180 days – authenticate again in Music Assistant.
 
-## 14. Test
+## 14. Turning on the LG TV
+
+*"תדליק את הטלוויזיה"* / *"תכבה את הטלוויזיה"*. The LG webOS integration can't reach a TV that is off, so an
+automation wakes it with Wake-on-LAN. No change to the stick or to Claude's instructions.
+
+1. On the TV, allow waking over the network. 2025+ models: Settings → Support → IP control settings → **Wake on LAN**;
+   2017+ models: Settings → General → Mobile TV On → **Turn On Via WiFi**.
+2. Add integration **Wake on LAN** with the TV's MAC address. Turn the TV off and press its button – the TV must wake.
+3. Create an **automation** (not a script) from [`home-assistant/lg-tv-turn-on.yaml`](../home-assistant/lg-tv-turn-on.yaml)
+   with your MAC address and TV entity id. Now the TV's own power button in HA turns it on too.
+4. Expose the TV's media player entity with the alias **טלוויזיה**, then wait a few minutes or restart HA.
+   If another TV entity is exposed (e.g. a streaming box), give it a clearly different alias.
+
+## 15. Test
 
 Settings → Voice assistants → `עוזר עברית` → ⋮ → **Debug** shows every run (transcript, tool calls, errors).
 Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) show exactly what a tool received.
@@ -260,6 +273,7 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 - "מה שיעורי הבית של <שם> מאתמול?" / "מה המערכת של <שם> ביום ראשון?"
 - Play a song near the stick → hold the front button ~1 s, or "Okay Nabu, איזה שיר מתנגן?"
 - "מה מזג האוויר?" / "מה ללבוש היום?" / "צריך מטרייה מחר?" / "יהיה קר הערב?" / "מה מזג האוויר ברקפת?"
+- With the TV off: "תדליק את הטלוויזיה"
 
 ---
 
@@ -288,6 +302,8 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 | Song pipeline: `Anthropic API error … Invalid signature in thinking block` | The song pipeline uses a Claude agent – switch its conversation agent to **Song announcer** (§10.4) |
 | Stick speaks nothing, log `ESP_ERR_HTTP_CONNECT` on `Response URL: http://<old IP>:8123/…` | HA's IP changed. Settings → System → Network → Home Assistant URL → Local network = the new IP, then **restart HA**. Reserve the Pi's IP in the router |
 | Integration won't load: `Requirements for song_recognition not found` | HA couldn't install `shazamio` – check the log for the pip error; restart HA once more after a network hiccup |
+| LG TV can't be turned on / shows "unavailable" when off | The Wake-on-LAN automation is missing, disabled or has the wrong entity id (§14) |
+| Saving the TV automation: `triggers: This option isn't supported here` | It was pasted into a script – create it under **Automations** (§14) |
 | Tuya smart lock unavailable | HA's Tuya integration doesn't support locks – see community "Tuya Lock Bridge" / "Tuya-BLE" (HACS) |
 | Spoken reply is the whole English error | Flash the latest firmware and enable "Allow the device to perform Home Assistant actions" (§1.7) |
 | Weather: "משהו השתבש" / tool returns `Weather entity … is not available` | Wrong entity id – set `weather_entity` in the script to your `weather.…` entity (Settings → Entities) |
