@@ -24,6 +24,8 @@ or ask about the kids' homework and timetable from Mashov – ask what the weath
 | [`home-assistant/recognize-song.yaml`](home-assistant/recognize-song.yaml) | Recognize song voice tool (starts the stick's song mode) |
 | [`home-assistant/weather-report.yaml`](home-assistant/weather-report.yaml) | Weather report voice tool – weather now / today / tonight / tomorrow + what to wear, at home or in any named place |
 | [`home-assistant/weather-rest-commands.yaml`](home-assistant/weather-rest-commands.yaml) | Open-Meteo REST commands (geocoding + forecast) for weather in other places |
+| [`home-assistant/www/stick-chat-card.js`](home-assistant/www/stick-chat-card.js) | Chat app: type commands to the stick's assistant and read the answers |
+| [`home-assistant/stick-chat-dashboard.yaml`](home-assistant/stick-chat-dashboard.yaml) | Full-page dashboard for the chat app |
 | [`home-assistant/song-announcer-instructions-he.md`](home-assistant/song-announcer-instructions-he.md) | Instructions for the song pipeline's Claude agent |
 | `home-assistant/archive/` | Earlier AC approaches (fixed sentences / fixed settings), kept for reference |
 

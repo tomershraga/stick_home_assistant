@@ -221,7 +221,24 @@ layer · 15 long sleeves / sweatshirt · 11 sweatshirt + jacket · 6 warm coat �
 umbrella (rain ≥0.5 mm or ≥40 %), layers (feels-like range ≥7°), a windproof coat (wind ≥30 km/h) and hat +
 sunscreen (UV ≥6 around midday). Tune the numbers in the script to your taste.
 
-## 12. Test
+## 12. Typing to the stick – the chat app
+
+A page in HA's sidebar (also in the HA phone app) for writing commands instead of saying them. The text enters the
+same pipeline the stick uses, just after speech-to-text – same Claude agent, same tools, same Hebrew answers.
+
+1. Copy [`home-assistant/www/stick-chat-card.js`](../home-assistant/www/stick-chat-card.js) to
+   `/config/www/stick-chat-card.js` on HA. If the `www` folder didn't exist, create it and **restart HA** once.
+2. Settings → Dashboards → ⋮ → **Resources** → Add resource: `/local/stick-chat-card.js?v=1`, *JavaScript module*.
+   (Or open `http://<HA>:8123/config/lovelace/resources` directly.) Raise `?v=` whenever you replace the file.
+3. Settings → Dashboards → **Add dashboard** → from scratch, title `סטיק`, show in sidebar. Open it → ✏️ → ⋮ →
+   **Raw configuration editor** → paste [`home-assistant/stick-chat-dashboard.yaml`](../home-assistant/stick-chat-dashboard.yaml).
+
+- **השמע בסטיק** – also speaks each answer on the stick (off by default, remembered per browser).
+- The small line under an answer shows which tools the AI used, e.g. `ac_control 22`.
+- *"איזה שיר מתנגן?"* starts the stick's song mode; the result appears in the chat too.
+- History is kept in the browser only (last 100 messages). Voice conversations are not shown here.
+
+## 13. Test
 
 Settings → Voice assistants → `עוזר עברית` → ⋮ → **Debug** shows every run (transcript, tool calls, errors).
 Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) show exactly what a tool received.
@@ -261,6 +278,8 @@ Script traces (Scripts → script → ⋮ → Traces → *Changed variables*) sh
 | Tuya smart lock unavailable | HA's Tuya integration doesn't support locks – see community "Tuya Lock Bridge" / "Tuya-BLE" (HACS) |
 | Spoken reply is the whole English error | Flash the latest firmware and enable "Allow the device to perform Home Assistant actions" (§1.7) |
 | Weather: "משהו השתבש" / tool returns `Weather entity … is not available` | Wrong entity id – set `weather_entity` in the script to your `weather.…` entity (Settings → Entities) |
+| Chat app: `Custom element doesn't exist: stick-chat-card` | The resource isn't loaded – open `http://<HA>:8123/local/stick-chat-card.js`; 404 = wrong folder, or restart HA after creating `www`. Then hard-refresh the browser |
+| Chat app: "לא נמצא עוזר בשם …" | `pipeline:` in the dashboard must match the assistant's name exactly (§5) |
 | Weather: Claude answers from its own knowledge / says it has no weather | Script not exposed, or the old tool list is cached – expose *Weather report*, wait a few minutes or restart HA, re-paste the instructions |
 | Weather: only daily numbers, no hours | Your weather provider has no hourly forecast – the script falls back to the daily forecast automatically |
 | Stick reboots on long spoken replies (weather, a joke…), log `CRASH DETECTED … Abort` with `multi_heap` / `tlsf` asserts (`wifi_malloc`, `lwip mem_free`) | HA streams long LLM replies to the stick while still generating them, and that streaming path corrupted the heap (short replies and `tts.speak` were fine). The patched `voice_assistant` in `esphome/components` waits for the finished file – copy it to `/config/esphome/components/voice_assistant` and flash (§1.4) |

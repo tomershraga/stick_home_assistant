@@ -1,0 +1,39 @@
+# =====================================================================
+#  "סטיק" – full-page chat with the stick's assistant
+#
+#  Setup (details: docs/home-assistant-setup.md §12):
+#   1. Copy home-assistant/www/stick-chat-card.js to /config/www/ on HA.
+#   2. Settings → Dashboards → ⋮ → Resources → + Add resource:
+#      URL /local/stick-chat-card.js?v=1 , type JavaScript module.
+#   3. Settings → Dashboards → + Add dashboard → New dashboard from scratch
+#      (title "סטיק", icon mdi:chat-processing, show in sidebar).
+#   4. Open it → ✏️ → ⋮ → Raw configuration editor → paste this file → Save.
+#
+#  The same card also works inside any other dashboard or popup; there,
+#  give it a height, e.g.:
+#      - type: custom:stick-chat-card
+#        height: 480
+# =====================================================================
+views:
+  - title: סטיק
+    path: chat
+    icon: mdi:chat-processing
+    type: panel
+    cards:
+      - type: custom:stick-chat-card
+        # Everything below is optional – these are the defaults.
+        title: סטיק
+        pipeline: עוזר עברית
+        satellite: assist_satellite.stick_voice_assist_satellite
+        battery: sensor.stick_voice_battery
+        speaker: media_player.stick_voice_stick_speaker
+        tts_entity: tts.google_translate_iw_com
+        song_sensor: sensor.living_room_song_recognition_last_recognized_song
+        speak_default: false   # start with "השמע בסטיק" on?
+        show_tools: true       # small line with the tools the AI used
+        suggestions:
+          - מה מזג האוויר?
+          - מה ללבוש היום?
+          - תדליק את המזגן
+          - תכבה את המזגן
+          - איזה שיר מתנגן?
